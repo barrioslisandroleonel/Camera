@@ -1,0 +1,247 @@
+package com.example.ai_studio
+
+import android.graphics.Bitmap
+import android.util.Log
+import com.example.core.MemoryOptimizer
+import com.example.domain.model.AiImageDiagnostic
+import com.google.firebase.Firebase
+import com.google.firebase.ai.GenerativeModel
+import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.Content
+import com.google.firebase.ai.type.ImagePart
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.ResponseModality
+import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.content
+import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
+
+private const val TAG = "LuminaAiRepository"
+private const val PRIMARY_TIMEOUT_MS = 25_000L
+private const val FALLBACK_TIMEOUT_MS = 35_000L
+private const val IMAGE_GEN_TIMEOUT_MS = 60_000L
+
+class LuminaAiRepository {
+
+    private val diagnosticSchema = Schema.obj(
+        properties = mapOf(
+            "sharpnessScore" to Schema.integer("Nitidez de 0 a 100"),
+            "blurType" to Schema.string("Tipo de desenfoque detectado"),
+            "noiseLevel" to Schema.string("Nivel de ruido: Bajo, Moderado o Alto"),
+            "lightingScore" to Schema.integer("Iluminación de 0 a 100"),
+            "contrastScore" to Schema.integer("Contraste de 0 a 100"),
+            "colorScore" to Schema.integer("Calidad de color de 0 a 100"),
+            "faceDetected" to Schema.boolean("Si hay rostros visibles"),
+            "overallScore" to Schema.integer("Puntuación global de 0 a 100"),
+            "summary" to Schema.string("Diagnóstico breve en español"),
+            "recommendedFilterId" to Schema.string("ID de filtro sugerido como nat_natural, cin_teal_orange, por_soft, nig_clean, lan_pro"),
+            "suggestedExposure" to Schema.double("Ajuste sugerido de exposición entre -1.0 y 1.0"),
+            "suggestedContrast" to Schema.double("Contraste sugerido entre 0.8 y 1.4"),
+            "suggestedSaturation" to Schema.double("Saturación sugerida entre 0.7 y 1.4"),
+            "suggestedShadows" to Schema.double("Recuperación de sombras entre -0.5 y 0.8"),
+            "suggestedHighlights" to Schema.double("Control de altas luces entre -0.8 y 0.4"),
+            "suggestedSharpness" to Schema.double("Nitidez sugerida entre 0.0 y 0.8"),
+            "suggestedDenoise" to Schema.double("Reducción de ruido entre 0.0 y 0.8"),
+            "isEstimatedReconstructionNote" to Schema.string("Nota si la imagen requiere reconstrucción estimada por desenfoque severo")
+        ),
+        optionalProperties = listOf("isEstimatedReconstructionNote")
+    )
+
+    private fun diagnosticConfig(level: ThinkingLevel) = generationConfig {
+        responseMimeType = "application/json"
+        responseSchema = diagnosticSchema
+        maxOutputTokens = 4096
+        thinkingConfig = thinkingConfig { thinkingLevel = level }
+    }
+
+    private fun chatConfig(level: ThinkingLevel) = generationConfig {
+        maxOutputTokens = 2048
+        thinkingConfig = thinkingConfig { thinkingLevel = level }
+    }
+
+    private val primaryDiagnosticModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-4-hydrogen",
+            generationConfig = diagnosticConfig(ThinkingLevel.LOW)
+        )
+    }
+
+    private val fallbackDiagnosticModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = diagnosticConfig(ThinkingLevel.MINIMAL)
+        )
+    }
+
+    private val primaryChatModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-4-hydrogen",
+            generationConfig = chatConfig(ThinkingLevel.LOW),
+            systemInstruction = content {
+                text(
+                    "Eres el asistente fotográfico experto de Lumina AI Camera Pro. " +
+                        "Analiza la fotografía real enviada por el usuario y responde en español claro, conciso y técnico. " +
+                        "Nunca inventes detalles no presentes en la imagen. Sugiere parámetros concretos (exposición, contraste, sombras, filtro)."
+                )
+            }
+        )
+    }
+
+    private val fallbackChatModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = chatConfig(ThinkingLevel.MINIMAL),
+            systemInstruction = content {
+                text(
+                    "Eres el asistente fotográfico experto de Lumina AI Camera Pro. " +
+                        "Analiza la fotografía real enviada por el usuario y responde en español claro, conciso y técnico. " +
+                        "Nunca inventes detalles no presentes en la imagen. Sugiere parámetros concretos (exposición, contraste, sombras, filtro)."
+                )
+            }
+        )
+    }
+
+    private val imageEditModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-nano-banana-2.1",
+            generationConfig = generationConfig {
+                responseModalities = listOf(ResponseModality.IMAGE)
+            }
+        )
+    }
+
+    private fun isTransientAiFailure(e: Exception): Boolean {
+        if (e is RequestTimeoutException || e is QuotaExceededException) return true
+        if (e is ServerException) {
+            val msg = e.message.orEmpty().lowercase()
+            if ("app check" in msg || Regex("\\b(?:400|401|403)\\b").containsMatchIn(msg)) return false
+            return Regex("\\b(?:429|503|504)\\b").containsMatchIn(msg) ||
+                listOf("unavailable", "overloaded", "high demand", "resource exhausted", "quota", "rate limit").any { it in msg }
+        }
+        return false
+    }
+
+    private suspend fun <T> runWithFallback(
+        primary: GenerativeModel,
+        fallback: GenerativeModel,
+        block: suspend (GenerativeModel) -> T
+    ): T {
+        try {
+            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Primary model timed out; failing over to flash-lite", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isTransientAiFailure(e)) throw e
+            Log.w(TAG, "Primary model transient error; failing over", e)
+        }
+        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
+    }
+
+    suspend fun analyzePhotoDiagnostic(bitmap: Bitmap): AiImageDiagnostic {
+        val payload = MemoryOptimizer.prepareForAiPayload(bitmap, maxDim = 1280)
+        val prompt = content {
+            image(payload)
+            text(
+                "Analiza técnicamente esta fotografía: nitidez, tipo de desenfoque, ruido, iluminación, contraste, colores, rostros y calidad general. " +
+                    "Devuelve puntuaciones reales y parámetros de corrección equilibrados sin distorsionar la escena original."
+            )
+        }
+
+        val jsonString = runWithFallback(primaryDiagnosticModel, fallbackDiagnosticModel) { model ->
+            val buffer = StringBuilder()
+            model.generateContentStream(prompt).collect { chunk ->
+                chunk.text?.let { buffer.append(it) }
+            }
+            buffer.toString()
+        }
+
+        if (payload !== bitmap) payload.recycle()
+        if (jsonString.isBlank()) throw IllegalStateException("El modelo devolvió una respuesta vacía.")
+
+        val json = JSONObject(jsonString)
+        return AiImageDiagnostic(
+            sharpnessScore = json.optInt("sharpnessScore", 70).coerceIn(0, 100),
+            blurType = json.optString("blurType", "Sin desenfoque crítico"),
+            noiseLevel = json.optString("noiseLevel", "Moderado"),
+            lightingScore = json.optInt("lightingScore", 70).coerceIn(0, 100),
+            contrastScore = json.optInt("contrastScore", 70).coerceIn(0, 100),
+            colorScore = json.optInt("colorScore", 75).coerceIn(0, 100),
+            faceDetected = json.optBoolean("faceDetected", false),
+            overallScore = json.optInt("overallScore", 72).coerceIn(0, 100),
+            summary = json.optString("summary", "Análisis completado."),
+            recommendedFilterId = json.optString("recommendedFilterId", "nat_natural"),
+            suggestedExposure = json.optDouble("suggestedExposure", 0.0).toFloat().coerceIn(-1.2f, 1.2f),
+            suggestedContrast = json.optDouble("suggestedContrast", 1.05).toFloat().coerceIn(0.75f, 1.5f),
+            suggestedSaturation = json.optDouble("suggestedSaturation", 1.05).toFloat().coerceIn(0.6f, 1.5f),
+            suggestedShadows = json.optDouble("suggestedShadows", 0.1).toFloat().coerceIn(-0.6f, 0.8f),
+            suggestedHighlights = json.optDouble("suggestedHighlights", -0.1).toFloat().coerceIn(-0.8f, 0.5f),
+            suggestedSharpness = json.optDouble("suggestedSharpness", 0.25).toFloat().coerceIn(0f, 0.9f),
+            suggestedDenoise = json.optDouble("suggestedDenoise", 0.15).toFloat().coerceIn(0f, 0.85f),
+            isEstimatedReconstructionNote = json.optString("isEstimatedReconstructionNote", "")
+        )
+    }
+
+    suspend fun askAssistantStreaming(
+        bitmap: Bitmap,
+        history: List<Content>,
+        userQuestion: String,
+        onPartialText: (String) -> Unit
+    ): String {
+        val payload = MemoryOptimizer.prepareForAiPayload(bitmap, maxDim = 1024)
+        val userContent = content("user") {
+            if (history.isEmpty()) {
+                image(payload)
+            }
+            text(userQuestion)
+        }
+
+        val reply = runWithFallback(primaryChatModel, fallbackChatModel) { model ->
+            val chat = model.startChat(history = history)
+            val buffer = StringBuilder()
+            chat.sendMessageStream(userContent).collect { chunk ->
+                val delta = chunk.text
+                if (!delta.isNullOrEmpty()) {
+                    buffer.append(delta)
+                    onPartialText(buffer.toString())
+                }
+            }
+            buffer.toString()
+        }
+        if (payload !== bitmap) payload.recycle()
+        return reply
+    }
+
+    suspend fun editOrRestoreImageWithGemini(
+        sourceBitmap: Bitmap,
+        instruction: String
+    ): Bitmap {
+        val payload = MemoryOptimizer.prepareForAiPayload(sourceBitmap, maxDim = 1280)
+        val prompt = content {
+            image(payload)
+            text(instruction)
+        }
+        val response = withTimeout(IMAGE_GEN_TIMEOUT_MS) {
+            imageEditModel.generateContent(prompt)
+        }
+        if (payload !== sourceBitmap) payload.recycle()
+
+        val imagePart = response.candidates.firstOrNull()
+            ?.content?.parts?.filterIsInstance<ImagePart>()
+            ?.firstOrNull()
+
+        return imagePart?.image
+            ?: throw IllegalStateException("Gemini no devolvió una imagen procesada para esta instrucción.")
+    }
+}

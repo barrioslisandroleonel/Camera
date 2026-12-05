@@ -1,0 +1,20 @@
+<resources>
+    <string name="app_name">Lumina AI Camera Pro</string>
+    <string name="nav_camera">Cámara</string>
+    <string name="nav_gallery">Galería</string>
+    <string name="nav_editor">Editor</string>
+    <string name="nav_ai_studio">AI Studio</string>
+    <string name="nav_settings">Ajustes</string>
+    <string name="permission_camera_title">Acceso a la cámara</string>
+    <string name="permission_camera_body">Lumina AI Camera Pro necesita permiso de cámara para capturar fotografías y grabar vídeos en tiempo real.</string>
+    <string name="permission_camera_grant">Permitir cámara</string>
+    <string name="permission_audio_title">Micrófono para vídeo</string>
+    <string name="permission_audio_body">Concede acceso al micrófono para capturar audio en tus grabaciones de vídeo profesional.</string>
+    <string name="action_capture">Capturar</string>
+    <string name="action_record_start">Grabar vídeo</string>
+    <string name="action_record_stop">Detener grabación</string>
+    <string name="action_switch_camera">Cambiar cámara</string>
+    <string name="action_ai_enhance">MEJORAR CON IA</string>
+    <string name="error_no_camera">No se detectó hardware de cámara compatible en este dispositivo.</string>
+    <string name="error_offline_ai">Sin conexión a Internet. Las funciones remotas de Gemini requieren conexión.</string>
+</resources>

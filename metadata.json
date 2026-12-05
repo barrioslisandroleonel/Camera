@@ -1,0 +1,6 @@
+{
+  "name": "Lumina AI Camera Pro",
+  "description": "Professional native Android camera with CameraX/Camera2 manual controls, computational photography, non-destructive photo editor, pro filters, video recording, smart gallery, and Gemini AI Studio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
