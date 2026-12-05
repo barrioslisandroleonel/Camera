@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -21,27 +22,38 @@ import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ai_studio.AiStudioViewModel
 import com.example.camera.CameraViewModel
 import com.example.domain.model.AppSection
+import com.example.domain.model.EditorAdjustments
 import com.example.editor.EditorViewModel
 import com.example.gallery.GalleryAndSettingsViewModel
 import com.example.ui.ai_studio.AiStudioScreen
@@ -56,11 +68,23 @@ fun LuminaNavShell(
     cameraViewModel: CameraViewModel,
     editorViewModel: EditorViewModel,
     aiStudioViewModel: AiStudioViewModel,
-    gallerySettingsViewModel: GalleryAndSettingsViewModel
+    gallerySettingsViewModel: GalleryAndSettingsViewModel,
+    onRegisterVolumeHandler: (((Boolean) -> Boolean)?) -> Unit = {}
 ) {
+    val haptic = LocalHapticFeedback.current
     var currentSection by rememberSaveable { mutableStateOf(AppSection.CAMERA) }
     val appSettings by gallerySettingsViewModel.settings.collectAsStateWithLifecycle()
     val cameraState by cameraViewModel.uiState.collectAsStateWithLifecycle()
+
+    DisposableEffect(currentSection, appSettings) {
+        if (currentSection == AppSection.CAMERA) {
+            onRegisterVolumeHandler { isUp -> cameraViewModel.handleVolumeKey(isUp, appSettings) }
+        } else {
+            cameraViewModel.stopActiveCaptureOrRecording()
+            onRegisterVolumeHandler(null)
+        }
+        onDispose { onRegisterVolumeHandler(null) }
+    }
 
     if (currentSection != AppSection.CAMERA) {
         BackHandler { currentSection = AppSection.CAMERA }
@@ -81,6 +105,11 @@ fun LuminaNavShell(
         currentSection = AppSection.EDITOR
     }
 
+    val openInEditorWithPreset: (Uri, Uri?, EditorAdjustments, String) -> Unit = { uri, orig, adj, summary ->
+        editorViewModel.loadImage(uri, orig, adj, summary)
+        currentSection = AppSection.EDITOR
+    }
+
     val openInAiStudio: (Uri) -> Unit = { uri ->
         aiStudioViewModel.loadSourceImage(uri)
         currentSection = AppSection.AI_STUDIO
@@ -90,24 +119,50 @@ fun LuminaNavShell(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
             if (!useNavRail) {
-                NavigationBar(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    windowInsets = WindowInsets.navigationBars
-                ) {
-                    navItems.forEach { (section, filledIcon, outlinedIcon) ->
-                        val selected = currentSection == section
-                        NavigationBarItem(
-                            selected = selected,
-                            onClick = { currentSection = section },
-                            icon = {
-                                Icon(
-                                    imageVector = if (selected) filledIcon else outlinedIcon,
-                                    contentDescription = section.label
-                                )
-                            },
-                            label = { Text(section.label, fontSize = 10.sp, maxLines = 1) },
-                            modifier = Modifier.testTag("nav_${section.name.lowercase()}")
-                        )
+                Column {
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+                    )
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                        tonalElevation = 0.dp,
+                        windowInsets = WindowInsets.navigationBars
+                    ) {
+                        navItems.forEach { (section, filledIcon, outlinedIcon) ->
+                            val selected = currentSection == section
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = {
+                                    if (appSettings.hapticFeedbackEnabled) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                    currentSection = section
+                                },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) filledIcon else outlinedIcon,
+                                        contentDescription = section.label
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        section.label,
+                                        fontSize = 10.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        maxLines = 1
+                                    )
+                                },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                ),
+                                modifier = Modifier.testTag("nav_${section.name.lowercase()}")
+                            )
+                        }
                     }
                 }
             }
@@ -127,18 +182,38 @@ fun LuminaNavShell(
                         val selected = currentSection == section
                         NavigationRailItem(
                             selected = selected,
-                            onClick = { currentSection = section },
+                            onClick = {
+                                if (appSettings.hapticFeedbackEnabled) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                currentSection = section
+                            },
                             icon = {
                                 Icon(
                                     imageVector = if (selected) filledIcon else outlinedIcon,
                                     contentDescription = section.label
                                 )
                             },
-                            label = { Text(section.label, fontSize = 11.sp) },
+                            label = {
+                                Text(
+                                    section.label,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                                )
+                            },
+                            colors = NavigationRailItemDefaults.colors(
+                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                            ),
                             modifier = Modifier.testTag("nav_${section.name.lowercase()}")
                         )
                     }
                 }
+                VerticalDivider(
+                    thickness = 0.75.dp,
+                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                )
             }
 
             Box(modifier = Modifier.weight(1f).fillMaxSize()) {
@@ -168,13 +243,16 @@ fun LuminaNavShell(
                         )
                         AppSection.AI_STUDIO -> AiStudioScreen(
                             viewModel = aiStudioViewModel,
-                            appSettings = appSettings
+                            appSettings = appSettings,
+                            onOpenInEditor = openInEditor,
+                            onApplyDiagnosticToEditor = openInEditorWithPreset
                         )
                         AppSection.SETTINGS -> SettingsScreen(
                             viewModel = gallerySettingsViewModel,
                             currentModeName = cameraState.mode.name,
                             currentAspectName = cameraState.aspectRatio.name,
                             currentFilterId = cameraState.activeFilter?.id,
+                            currentProSettings = cameraState.proSettings,
                             onApplyProfile = { profile ->
                                 cameraViewModel.applyUserProfile(profile)
                                 currentSection = AppSection.CAMERA

@@ -8,6 +8,7 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
+import android.media.FaceDetector
 import android.net.Uri
 import com.example.core.MemoryOptimizer
 import com.example.domain.model.BackgroundStudioEffect
@@ -29,6 +30,14 @@ import kotlin.math.sqrt
 
 object PhotoEditorEngine {
 
+    private inline fun advanceStage(current: Bitmap, root: Bitmap, transform: (Bitmap) -> Bitmap): Bitmap {
+        val next = transform(current)
+        if (next !== current && current !== root && !current.isRecycled) {
+            current.recycle()
+        }
+        return next
+    }
+
     suspend fun renderEditedBitmap(
         source: Bitmap,
         adjustments: EditorAdjustments,
@@ -37,7 +46,6 @@ object PhotoEditorEngine {
     ): Bitmap = withContext(Dispatchers.Default) {
         var working = applyGeometryAndCrop(source, adjustments)
 
-        // Merge filter definitions if active
         val primaryFilter = adjustments.activeFilterId?.let { id -> availableFilters.find { it.id == id } }
         val secondaryFilter = adjustments.secondaryFilterId?.let { id -> availableFilters.find { it.id == id } }
 
@@ -67,93 +75,103 @@ object PhotoEditorEngine {
             (primaryFilter?.grain ?: 0f) * adjustments.activeFilterIntensity).coerceIn(0f, 1f)
         val effectiveFade = (primaryFilter?.fade ?: 0f) * adjustments.activeFilterIntensity
 
-        // Background studio effect (if requested)
+        // Background studio effect
         when (adjustments.backgroundEffect) {
             BackgroundStudioEffect.BOKEH_BLUR -> {
-                working = ComputationalProcessor.applyPortraitComputational(
-                    working,
-                    bokehStrength = (adjustments.portraitBokeh.takeIf { it > 0f } ?: 0.7f),
-                    faceLight = adjustments.faceLighting,
-                    skinSmooth = adjustments.skinSmoothing
-                )
-            }
-            BackgroundStudioEffect.STUDIO_DARK -> {
-                working = applyStudioDarkBackground(working)
-            }
-            BackgroundStudioEffect.TRANSPARENT_CUTOUT -> {
-                working = applyTransparentSubjectCutout(working)
-            }
-            BackgroundStudioEffect.NONE -> {
-                if (adjustments.portraitBokeh > 0.05f || adjustments.skinSmoothing > 0.05f || adjustments.faceLighting > 0.05f) {
-                    working = ComputationalProcessor.applyPortraitComputational(
-                        working,
-                        bokehStrength = adjustments.portraitBokeh,
+                working = advanceStage(working, source) {
+                    ComputationalProcessor.applyPortraitComputational(
+                        it,
+                        bokehStrength = (adjustments.portraitBokeh.takeIf { b -> b > 0f } ?: 0.7f),
                         faceLight = adjustments.faceLighting,
                         skinSmooth = adjustments.skinSmoothing
                     )
                 }
             }
+            BackgroundStudioEffect.STUDIO_DARK -> {
+                working = advanceStage(working, source) { applyStudioDarkBackground(it) }
+            }
+            BackgroundStudioEffect.TRANSPARENT_CUTOUT -> {
+                working = advanceStage(working, source) { applyTransparentSubjectCutout(it) }
+            }
+            BackgroundStudioEffect.NONE -> {
+                if (adjustments.portraitBokeh > 0.05f || adjustments.skinSmoothing > 0.05f || adjustments.faceLighting > 0.05f) {
+                    working = advanceStage(working, source) {
+                        ComputationalProcessor.applyPortraitComputational(
+                            it,
+                            bokehStrength = adjustments.portraitBokeh,
+                            faceLight = adjustments.faceLighting,
+                            skinSmooth = adjustments.skinSmoothing
+                        )
+                    }
+                }
+            }
         }
 
-        // Apply pixel-level tone, curves, HSL, split tone, dehaze, whites/blacks, local masks
-        working = applyPixelAdjustments(
-            source = working,
-            exposure = effectiveExposure,
-            brightness = adjustments.brightness,
-            contrast = effectiveContrast,
-            saturation = effectiveSat,
-            vibrance = adjustments.vibrance,
-            temperature = effectiveTemp,
-            tint = effectiveTint,
-            highlights = effectiveHighlights,
-            shadows = effectiveShadows,
-            whites = adjustments.whites,
-            blacks = adjustments.blacks,
-            dehaze = adjustments.dehaze,
-            fade = effectiveFade,
-            adjustments = adjustments,
-            primaryFilter = primaryFilter
-        )
+        // Pixel-level tone, curves, HSL, split tone, dehaze, whites/blacks, local masks
+        working = advanceStage(working, source) {
+            applyPixelAdjustments(
+                source = it,
+                exposure = effectiveExposure,
+                brightness = adjustments.brightness,
+                contrast = effectiveContrast,
+                saturation = effectiveSat,
+                vibrance = adjustments.vibrance,
+                temperature = effectiveTemp,
+                tint = effectiveTint,
+                highlights = effectiveHighlights,
+                shadows = effectiveShadows,
+                whites = adjustments.whites,
+                blacks = adjustments.blacks,
+                dehaze = adjustments.dehaze,
+                fade = effectiveFade,
+                adjustments = adjustments,
+                primaryFilter = primaryFilter
+            )
+        }
 
         // Apply 3D Cube LUT if loaded
         if (loadedCubeLut != null) {
-            working = FilterLibrary.applyCubeLut(working, loadedCubeLut, adjustments.activeFilterIntensity)
+            val lutApplied = FilterLibrary.applyCubeLut(working, loadedCubeLut, adjustments.activeFilterIntensity)
+            if (lutApplied !== working && working !== source && !working.isRecycled) working.recycle()
+            working = lutApplied
         }
 
         // Noise reduction / blur / clarity / sharpness / texture
         if (adjustments.noiseReduction > 0.05f) {
-            working = ComputationalProcessor.applyFastChromaDenoise(working, adjustments.noiseReduction)
+            working = advanceStage(working, source) {
+                ComputationalProcessor.applyFastChromaDenoise(it, adjustments.noiseReduction)
+            }
         }
         if (adjustments.blur > 0.05f) {
-            val blurred = ComputationalProcessor.fastDownsampleBlur(working, (adjustments.blur * 18f).roundToInt().coerceIn(2, 18))
-            if (working !== source) working.recycle()
-            working = blurred
+            working = advanceStage(working, source) {
+                ComputationalProcessor.fastDownsampleBlur(it, (adjustments.blur * 18f).roundToInt().coerceIn(2, 18))
+            }
         }
         if (adjustments.clarity > 0.04f || adjustments.sharpness > 0.04f || adjustments.texture > 0.04f) {
             val sharpAmount = (adjustments.sharpness * 0.7f + adjustments.clarity * 0.4f + adjustments.texture * 0.35f).coerceIn(0f, 1.2f)
-            val sharpened = ComputationalProcessor.applyUnsharpMask(working, sharpAmount)
-            if (working !== source) working.recycle()
-            working = sharpened
+            working = advanceStage(working, source) {
+                ComputationalProcessor.applyUnsharpMask(it, sharpAmount)
+            }
         }
 
-        // Spot retouch (red-eye & blemish heal)
+        // Spot retouch (vectorized buffer operations)
         if (adjustments.spotRetouches.isNotEmpty()) {
-            working = applySpotRetouches(working, adjustments)
+            working = advanceStage(working, source) { applySpotRetouches(it, adjustments) }
         }
 
         // Vignette & film grain
         if (effectiveVignette > 0.02f) {
-            val v = ComputationalProcessor.applyVignette(working, effectiveVignette)
-            if (working !== source) working.recycle()
-            working = v
+            working = advanceStage(working, source) {
+                ComputationalProcessor.applyVignette(it, effectiveVignette)
+            }
         }
         if (effectiveGrain > 0.02f) {
-            working = applyFilmGrain(working, effectiveGrain)
+            working = advanceStage(working, source) { applyFilmGrain(it, effectiveGrain) }
         }
 
         // Text overlays, watermark, and frames
         if (adjustments.textOverlays.isNotEmpty() || adjustments.watermarkText.isNotBlank() || adjustments.frameStyle != FrameStyle.NONE) {
-            working = applyCompositionOverlays(working, adjustments)
+            working = advanceStage(working, source) { applyCompositionOverlays(it, adjustments) }
         }
 
         working
@@ -174,7 +192,6 @@ object PhotoEditorEngine {
             working = Bitmap.createBitmap(working, 0, 0, working.width, working.height, matrix, true)
         }
 
-        // Perspective vertical keystone
         if (abs(adj.perspectiveVertical) > 0.02f) {
             val w = working.width.toFloat()
             val h = working.height.toFloat()
@@ -189,11 +206,10 @@ object PhotoEditorEngine {
             perspMatrix.setPolyToPoly(srcPts, 0, dstPts, 0, 4)
             val warped = Bitmap.createBitmap(working.width, working.height, Bitmap.Config.ARGB_8888)
             Canvas(warped).drawBitmap(working, perspMatrix, Paint(Paint.ANTI_ALIAS_FLAG))
-            if (working !== source) working.recycle()
+            if (working !== source && !working.isRecycled) working.recycle()
             working = warped
         }
 
-        // Crop bounds
         val l = (adj.cropLeft.coerceIn(0f, 0.9f) * working.width).roundToInt()
         val t = (adj.cropTop.coerceIn(0f, 0.9f) * working.height).roundToInt()
         val r = (adj.cropRight.coerceIn(adj.cropLeft + 0.1f, 1f) * working.width).roundToInt()
@@ -202,7 +218,6 @@ object PhotoEditorEngine {
         var cw = (r - l).coerceAtLeast(16)
         var ch = (b - t).coerceAtLeast(16)
 
-        // Aspect ratio fit inside crop rect
         adj.cropAspectRatio?.let { targetRatio ->
             val currentRatio = cw.toFloat() / ch.toFloat()
             if (currentRatio > targetRatio) {
@@ -213,13 +228,17 @@ object PhotoEditorEngine {
         }
 
         if (l > 0 || t > 0 || cw < working.width || ch < working.height) {
-            val safeL = l.coerceIn(0, working.width - cw)
-            val safeT = t.coerceIn(0, working.height - ch)
-            val cropped = Bitmap.createBitmap(working, safeL, safeT, cw, ch)
-            if (working !== source) working.recycle()
+            val isDefaultBounds = adj.cropLeft <= 0.001f && adj.cropTop <= 0.001f &&
+                adj.cropRight >= 0.999f && adj.cropBottom >= 0.999f
+            val centeredL = if (isDefaultBounds) ((working.width - cw) / 2).coerceAtLeast(0) else l
+            val centeredT = if (isDefaultBounds) ((working.height - ch) / 2).coerceAtLeast(0) else t
+            val safeL = centeredL.coerceIn(0, (working.width - cw).coerceAtLeast(0))
+            val safeT = centeredT.coerceIn(0, (working.height - ch).coerceAtLeast(0))
+            val safeW = cw.coerceAtMost(working.width - safeL)
+            val safeH = ch.coerceAtMost(working.height - safeT)
+            val cropped = Bitmap.createBitmap(working, safeL, safeT, safeW, safeH)
+            if (working !== source && !working.isRecycled) working.recycle()
             working = cropped
-        } else if (working === source) {
-            working = source.copy(Bitmap.Config.ARGB_8888, true)
         }
         return working
     }
@@ -277,12 +296,10 @@ object PhotoEditorEngine {
                 var g = (((p shr 8) and 0xFF) / 255f) * expMul + brightness
                 var b = ((p and 0xFF) / 255f) * expMul + brightness
 
-                // Temperature & Tint
                 r += temperature * 0.14f + tint * 0.05f
                 g -= tint * 0.10f
                 b -= temperature * 0.14f + tint * 0.05f
 
-                // Dehaze boosts contrast and deepens black point
                 val effContrast = contrast + dehaze * 0.25f
                 r = (r - 0.5f) * effContrast + 0.5f - dehaze * 0.06f
                 g = (g - 0.5f) * effContrast + 0.5f - dehaze * 0.06f
@@ -290,7 +307,6 @@ object PhotoEditorEngine {
 
                 val luma = (0.299f * r + 0.587f * g + 0.114f * b).coerceIn(0f, 1f)
 
-                // Shadows & Blacks
                 if (luma < 0.45f) {
                     val wShadow = (0.45f - luma) / 0.45f
                     val delta = shadows * 0.28f * wShadow + blacks * 0.18f * wShadow * wShadow
@@ -298,7 +314,6 @@ object PhotoEditorEngine {
                     g += delta
                     b += delta
                 }
-                // Highlights & Whites
                 if (luma > 0.55f) {
                     val wHigh = (luma - 0.55f) / 0.45f
                     val delta = highlights * 0.26f * wHigh + whites * 0.20f * wHigh * wHigh
@@ -307,14 +322,12 @@ object PhotoEditorEngine {
                     b += delta
                 }
 
-                // Fade lifts blacks softly
                 if (fade > 0.01f) {
                     r = r * (1f - fade * 0.18f) + fade * 0.12f
                     g = g * (1f - fade * 0.18f) + fade * 0.12f
                     b = b * (1f - fade * 0.18f) + fade * 0.12f
                 }
 
-                // Individual & RGB curves (quadratic Bezier midtone warp)
                 if (hasCurves) {
                     r = applyMidCurve(r.coerceIn(0f, 1f), adjustments.rgbCurveMidY, adjustments.redCurveMidY)
                     g = applyMidCurve(g.coerceIn(0f, 1f), adjustments.rgbCurveMidY, adjustments.greenCurveMidY)
@@ -325,7 +338,6 @@ object PhotoEditorEngine {
                 g = g.coerceIn(0f, 1f)
                 b = b.coerceIn(0f, 1f)
 
-                // Saturation & Vibrance
                 val lum = 0.299f * r + 0.587f * g + 0.114f * b
                 val maxC = max(r, max(g, b))
                 val minC = min(r, min(g, b))
@@ -335,7 +347,6 @@ object PhotoEditorEngine {
                 g = (lum + (g - lum) * satFactor).coerceIn(0f, 1f)
                 b = (lum + (b - lum) * satFactor).coerceIn(0f, 1f)
 
-                // Local masks (radial / linear gradient)
                 if (masks.isNotEmpty()) {
                     val nx = x.toFloat() / w
                     for (mask in masks) {
@@ -350,9 +361,15 @@ object PhotoEditorEngine {
                             r = (r * mExp).coerceIn(0f, 1f)
                             g = (g * mExp).coerceIn(0f, 1f)
                             b = (b * mExp).coerceIn(0f, 1f)
+                            if (abs(mask.clarity) > 0.01f) {
+                                val clarityBoost = 1f + mask.clarity * influence * 0.45f
+                                r = ((r - 0.5f) * clarityBoost + 0.5f).coerceIn(0f, 1f)
+                                g = ((g - 0.5f) * clarityBoost + 0.5f).coerceIn(0f, 1f)
+                                b = ((b - 0.5f) * clarityBoost + 0.5f).coerceIn(0f, 1f)
+                            }
                             if (abs(mask.saturation) > 0.01f) {
                                 val ml = 0.299f * r + 0.587f * g + 0.114f * b
-                                val ms = 1f + mask.saturation * influence
+                                val ms = (1f + mask.saturation * influence).coerceAtLeast(0f)
                                 r = (ml + (r - ml) * ms).coerceIn(0f, 1f)
                                 g = (ml + (g - ml) * ms).coerceIn(0f, 1f)
                                 b = (ml + (b - ml) * ms).coerceIn(0f, 1f)
@@ -361,7 +378,6 @@ object PhotoEditorEngine {
                     }
                 }
 
-                // HSL 8-band mixer
                 if (hasHslChanges) {
                     Color.RGBToHSV((r * 255).roundToInt(), (g * 255).roundToInt(), (b * 255).roundToInt(), hsv)
                     val hue = hsv[0]
@@ -380,7 +396,6 @@ object PhotoEditorEngine {
                     b = (converted and 0xFF) / 255f
                 }
 
-                // Split Toning
                 if (splitShadowSat > 0.02f || splitHighlightSat > 0.02f) {
                     val shadowTint = Color.HSVToColor(floatArrayOf(splitShadowHue, 0.8f, 1f))
                     val highTint = Color.HSVToColor(floatArrayOf(splitHighlightHue, 0.8f, 1f))
@@ -405,48 +420,58 @@ object PhotoEditorEngine {
 
     private fun applyMidCurve(x: Float, rgbMidY: Float, channelMidY: Float): Float {
         val mid = ((rgbMidY + channelMidY) - 0.5f).coerceIn(0.1f, 0.9f)
-        // Quadratic interpolation passing through (0,0), (0.5, mid), (1,1)
         val delta = (mid - 0.5f) * 4f * x * (1f - x)
         return (x + delta).coerceIn(0f, 1f)
     }
 
     private fun applySpotRetouches(bitmap: Bitmap, adjustments: EditorAdjustments): Bitmap {
-        val out = bitmap.copy(Bitmap.Config.ARGB_8888, true)
-        val w = out.width
-        val h = out.height
+        val w = bitmap.width
+        val h = bitmap.height
+        val px = IntArray(w * h)
+        bitmap.getPixels(px, 0, w, 0, 0, w, h)
+        val snapshot = px.clone()
+
         for (spot in adjustments.spotRetouches) {
             val cx = (spot.x * w).roundToInt().coerceIn(0, w - 1)
             val cy = (spot.y * h).roundToInt().coerceIn(0, h - 1)
             val rad = (spot.radiusNorm * min(w, h)).roundToInt().coerceIn(4, 64)
             val r2 = rad * rad
             for (y in (cy - rad).coerceAtLeast(0)..(cy + rad).coerceAtMost(h - 1)) {
+                val dy = y - cy
+                val dy2 = dy * dy
+                val row = y * w
                 for (x in (cx - rad).coerceAtLeast(0)..(cx + rad).coerceAtMost(w - 1)) {
                     val dx = x - cx
-                    val dy = y - cy
-                    if (dx * dx + dy * dy <= r2) {
-                        val p = out.getPixel(x, y)
+                    if (dx * dx + dy2 <= r2) {
+                        val idx = row + x
+                        val p = snapshot[idx]
+                        val alpha = (p ushr 24) and 0xFF
                         val pr = (p shr 16) and 0xFF
                         val pg = (p shr 8) and 0xFF
                         val pb = p and 0xFF
                         if (spot.isRedEye) {
                             if (pr > (pg + pb) * 0.7f) {
                                 val avg = ((pg + pb) / 2).coerceIn(0, 255)
-                                out.setPixel(x, y, Color.rgb(avg, pg, pb))
+                                px[idx] = (alpha shl 24) or (avg shl 16) or (pg shl 8) or pb
                             }
                         } else {
-                            // Blemish heal: sample ring outside radius
-                            val sx = (x + rad).coerceIn(0, w - 1)
-                            val sy = (y + rad).coerceIn(0, h - 1)
-                            val sp = out.getPixel(sx, sy)
-                            val mixR = (pr * 0.25f + ((sp shr 16) and 0xFF) * 0.75f).roundToInt()
-                            val mixG = (pg * 0.25f + ((sp shr 8) and 0xFF) * 0.75f).roundToInt()
-                            val mixB = (pb * 0.25f + (sp and 0xFF) * 0.75f).roundToInt()
-                            out.setPixel(x, y, Color.rgb(mixR, mixG, mixB))
+                            // Blemish heal: radial sample from perimeter outside radius
+                            val sx = if (x >= cx) (cx + rad + 2).coerceAtMost(w - 1) else (cx - rad - 2).coerceAtLeast(0)
+                            val sy = if (y >= cy) (cy + rad + 2).coerceAtMost(h - 1) else (cy - rad - 2).coerceAtLeast(0)
+                            val sp = snapshot[sy * w + sx]
+                            val distFactor = sqrt((dx * dx + dy2).toFloat()) / rad.toFloat()
+                            val blend = (1f - distFactor) * 0.78f
+                            val mixR = (pr * (1f - blend) + ((sp shr 16) and 0xFF) * blend).roundToInt().coerceIn(0, 255)
+                            val mixG = (pg * (1f - blend) + ((sp shr 8) and 0xFF) * blend).roundToInt().coerceIn(0, 255)
+                            val mixB = (pb * (1f - blend) + (sp and 0xFF) * blend).roundToInt().coerceIn(0, 255)
+                            px[idx] = (alpha shl 24) or (mixR shl 16) or (mixG shl 8) or mixB
                         }
                     }
                 }
             }
         }
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        out.setPixels(px, 0, w, 0, 0, w, h)
         return out
     }
 
@@ -456,7 +481,7 @@ object PhotoEditorEngine {
         val px = IntArray(w * h)
         bitmap.getPixels(px, 0, w, 0, 0, w, h)
         val rng = Random(42L)
-        val amp = (strength * 42f).roundToInt()
+        val amp = (strength * 42f).roundToInt().coerceAtLeast(1)
         for (i in px.indices) {
             val p = px[i]
             val n = rng.nextInt(amp * 2 + 1) - amp
@@ -470,24 +495,49 @@ object PhotoEditorEngine {
         return out
     }
 
+    private data class SubjectEllipse(val cx: Float, val cy: Float, val rx: Float, val ry: Float)
+
+    private fun detectPrimarySubjectEllipse(source: Bitmap): SubjectEllipse {
+        val w = source.width
+        val h = source.height
+        var cx = w * 0.5f
+        var cy = h * 0.48f
+        var rx = w * 0.34f
+        var ry = h * 0.42f
+
+        runCatching {
+            val rgb565 = source.copy(Bitmap.Config.RGB_565, false)
+            val faces = arrayOfNulls<FaceDetector.Face>(2)
+            val count = FaceDetector(w, h, 2).findFaces(rgb565, faces)
+            if (!rgb565.isRecycled) rgb565.recycle()
+            if (count > 0 && faces[0] != null) {
+                val mid = android.graphics.PointF()
+                faces[0]!!.getMidPoint(mid)
+                val baseRadius = (faces[0]!!.eyesDistance() * 3.3f).coerceIn(min(w, h) * 0.20f, min(w, h) * 0.48f)
+                cx = mid.x
+                cy = (mid.y + baseRadius * 0.28f).coerceAtMost(h * 0.72f)
+                rx = baseRadius
+                ry = (baseRadius * 1.48f).coerceAtMost(h * 0.48f)
+            }
+        }
+        return SubjectEllipse(cx, cy, rx.coerceAtLeast(8f), ry.coerceAtLeast(8f))
+    }
+
     private fun applyStudioDarkBackground(source: Bitmap): Bitmap {
         val w = source.width
         val h = source.height
         val darkBg = ComputationalProcessor.applyColorMatrix(source, saturation = 0.2f, contrast = 1.2f, brightness = -0.38f)
-        val fg = source.copy(Bitmap.Config.ARGB_8888, true)
-        val out = darkBg.copy(Bitmap.Config.ARGB_8888, true)
-        val cx = w * 0.5f
-        val cy = h * 0.48f
-        val rx = w * 0.34f
-        val ry = h * 0.42f
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val subject = detectPrimarySubjectEllipse(source)
         val fgPx = IntArray(w * h)
         val bgPx = IntArray(w * h)
-        fg.getPixels(fgPx, 0, w, 0, 0, w, h)
-        out.getPixels(bgPx, 0, w, 0, 0, w, h)
+        source.getPixels(fgPx, 0, w, 0, 0, w, h)
+        darkBg.getPixels(bgPx, 0, w, 0, 0, w, h)
+        darkBg.recycle()
         for (y in 0 until h) {
-            val dy = (y - cy) / ry
+            val dy = (y - subject.cy) / subject.ry
             for (x in 0 until w) {
-                val dx = (x - cx) / rx
+                val dx = (x - subject.cx) / subject.rx
                 val d2 = dx * dx + dy * dy
                 val weight = (1f - ((d2 - 0.6f) / 0.8f)).coerceIn(0f, 1f)
                 val idx = y * w + x
@@ -501,8 +551,6 @@ object PhotoEditorEngine {
             }
         }
         out.setPixels(bgPx, 0, w, 0, 0, w, h)
-        darkBg.recycle()
-        fg.recycle()
         return out
     }
 
@@ -512,14 +560,11 @@ object PhotoEditorEngine {
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val px = IntArray(w * h)
         source.getPixels(px, 0, w, 0, 0, w, h)
-        val cx = w * 0.5f
-        val cy = h * 0.48f
-        val rx = w * 0.35f
-        val ry = h * 0.42f
+        val subject = detectPrimarySubjectEllipse(source)
         for (y in 0 until h) {
-            val dy = (y - cy) / ry
+            val dy = (y - subject.cy) / subject.ry
             for (x in 0 until w) {
-                val dx = (x - cx) / rx
+                val dx = (x - subject.cx) / subject.rx
                 val d2 = dx * dx + dy * dy
                 val alpha = ((1f - ((d2 - 0.7f) / 0.4f)).coerceIn(0f, 1f) * 255f).roundToInt()
                 val idx = y * w + x
@@ -581,6 +626,9 @@ object PhotoEditorEngine {
         return out
     }
 
+    /**
+     * Builds a grid collage preserving aspect ratios with center-crop inside each cell.
+     */
     suspend fun createCollage(
         context: Context,
         uris: List<Uri>,
@@ -598,18 +646,23 @@ object PhotoEditorEngine {
         val canvas = Canvas(out)
         canvas.drawColor(Color.parseColor("#0A0C12"))
         val gap = 12f
+        val targetW = (cellW - gap * 2).roundToInt().coerceAtLeast(16)
+        val targetH = (cellH - gap * 2).roundToInt().coerceAtLeast(16)
 
         bitmaps.forEachIndexed { idx, bmp ->
             val col = idx % cols
             val row = idx / cols
             val left = col * cellW + gap
             val top = row * cellH + gap
-            val targetW = (cellW - gap * 2).roundToInt().coerceAtLeast(16)
-            val targetH = (cellH - gap * 2).roundToInt().coerceAtLeast(16)
-            val scaled = Bitmap.createScaledBitmap(bmp, targetW, targetH, true)
+            val side = min(bmp.width, bmp.height).coerceAtLeast(1)
+            val cropX = ((bmp.width - side) / 2).coerceAtLeast(0)
+            val cropY = ((bmp.height - side) / 2).coerceAtLeast(0)
+            val cropped = if (bmp.width == bmp.height) bmp else Bitmap.createBitmap(bmp, cropX, cropY, side, side)
+            val scaled = Bitmap.createScaledBitmap(cropped, targetW, targetH, true)
             canvas.drawBitmap(scaled, left, top, null)
-            scaled.recycle()
-            bmp.recycle()
+            if (scaled !== cropped && !scaled.isRecycled) scaled.recycle()
+            if (cropped !== bmp && !cropped.isRecycled) cropped.recycle()
+            if (!bmp.isRecycled) bmp.recycle()
         }
         out
     }
@@ -623,7 +676,7 @@ object PhotoEditorEngine {
         val overlay = MemoryOptimizer.decodeSampledBitmap(context, overlayUri, max(baseBitmap.width, baseBitmap.height))
             ?: return@withContext null
         val scaledOverlay = Bitmap.createScaledBitmap(overlay, baseBitmap.width, baseBitmap.height, true)
-        if (scaledOverlay !== overlay) overlay.recycle()
+        if (scaledOverlay !== overlay && !overlay.isRecycled) overlay.recycle()
         val out = baseBitmap.copy(Bitmap.Config.ARGB_8888, true)
         val canvas = Canvas(out)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -631,7 +684,7 @@ object PhotoEditorEngine {
             xfermode = PorterDuffXfermode(PorterDuff.Mode.LIGHTEN)
         }
         canvas.drawBitmap(scaledOverlay, 0f, 0f, paint)
-        scaledOverlay.recycle()
+        if (!scaledOverlay.isRecycled) scaledOverlay.recycle()
         out
     }
 }

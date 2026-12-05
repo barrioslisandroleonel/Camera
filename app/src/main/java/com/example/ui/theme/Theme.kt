@@ -8,13 +8,16 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
 
 enum class AccentPreset(val label: String, val primary: Color, val secondary: Color) {
-    VIOLET_SAPPHIRE("Violeta & Zafiro", ElectricViolet, SapphireBlue),
-    SAPPHIRE_CYAN("Zafiro Pro", SapphireBlue, ElectricViolet),
-    AMBER_LEICA("Ámbar Óptico", AmberPro, SapphireBlue),
-    SILVER_MONO("Plata Neutro", Color(0xFFE2E8F0), SapphireBlue)
+    TITANIUM_GOLD("Oro Titanio", IosYellow, IosBlue),
+    IOS_BLUE("Zafiro iOS", IosBlue, IosGreen),
+    ALPINE_TEAL("Titanio Alpino", IosTeal, IosMint),
+    CUPERTINO_CORAL("Coral Estudio", IosCoral, IosYellow),
+    LEICA_CRIMSON("Rojo Leica", IosRed, IosYellow),
+    SILVER_MONO("Grafito Puro", Color(0xFFE5E5EA), Color(0xFF8E8E93))
 }
 
 enum class AppThemeMode(val label: String) {
@@ -24,17 +27,30 @@ enum class AppThemeMode(val label: String) {
 }
 
 private val LuminaShapes = Shapes(
-    extraSmall = RoundedCornerShape(6.dp),
-    small = RoundedCornerShape(10.dp),
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(12.dp),
     medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(24.dp),
-    extraLarge = RoundedCornerShape(32.dp)
+    large = RoundedCornerShape(22.dp),
+    extraLarge = RoundedCornerShape(30.dp)
 )
+
+fun contrastTextOn(background: Color): Color =
+    if (background.luminance() > 0.45f) Color(0xFF111113) else Color.White
+
+private fun ensureLightSurfaceContrast(color: Color): Color {
+    return when {
+        color == IosYellow -> Color(0xFFB37400)
+        color == IosTeal -> Color(0xFF0077B6)
+        color == IosMint -> Color(0xFF00897B)
+        color.luminance() > 0.62f -> Color(0xFF1C1C1E)
+        else -> color
+    }
+}
 
 @Composable
 fun LuminaCameraTheme(
     themeMode: AppThemeMode = AppThemeMode.DARK,
-    accentPreset: AccentPreset = AccentPreset.VIOLET_SAPPHIRE,
+    accentPreset: AccentPreset = AccentPreset.TITANIUM_GOLD,
     content: @Composable () -> Unit
 ) {
     val useDark = when (themeMode) {
@@ -43,17 +59,20 @@ fun LuminaCameraTheme(
         AppThemeMode.AUTO -> isSystemInDarkTheme()
     }
 
+    val lightPrimary = ensureLightSurfaceContrast(accentPreset.primary)
+    val lightSecondary = ensureLightSurfaceContrast(accentPreset.secondary)
+
     val colorScheme = if (useDark) {
         darkColorScheme(
             primary = accentPreset.primary,
-            onPrimary = CrispWhite,
-            primaryContainer = accentPreset.primary.copy(alpha = 0.22f),
+            onPrimary = contrastTextOn(accentPreset.primary),
+            primaryContainer = accentPreset.primary.copy(alpha = 0.2f),
             onPrimaryContainer = CrispWhite,
             secondary = accentPreset.secondary,
-            onSecondary = ObsidianBlack,
+            onSecondary = contrastTextOn(accentPreset.secondary),
             secondaryContainer = accentPreset.secondary.copy(alpha = 0.18f),
             onSecondaryContainer = CrispWhite,
-            tertiary = AmberPro,
+            tertiary = IosOrange,
             background = ObsidianBlack,
             onBackground = CrispWhite,
             surface = GraphiteSurface,
@@ -62,24 +81,26 @@ fun LuminaCameraTheme(
             onSurfaceVariant = SilverMist,
             outline = SilverBorder,
             error = CrimsonAlert,
-            onError = CrispWhite
+            onError = Color.White
         )
     } else {
         lightColorScheme(
-            primary = accentPreset.primary,
+            primary = lightPrimary,
             onPrimary = Color.White,
-            primaryContainer = accentPreset.primary.copy(alpha = 0.14f),
+            primaryContainer = lightPrimary.copy(alpha = 0.12f),
             onPrimaryContainer = SoftInk,
-            secondary = DeepSapphire,
+            secondary = lightSecondary,
             onSecondary = Color.White,
-            tertiary = AmberPro,
+            secondaryContainer = lightSecondary.copy(alpha = 0.12f),
+            onSecondaryContainer = SoftInk,
+            tertiary = IosOrange,
             background = AlabasterBg,
             onBackground = SoftInk,
             surface = CloudSurface,
             onSurface = SoftInk,
-            surfaceVariant = Color(0xFFE5E7EB),
+            surfaceVariant = Color(0xFFE5E5EA),
             onSurfaceVariant = CoolSlate,
-            outline = Color(0xFFD1D5DB),
+            outline = Color(0xFFD1D1D6),
             error = CrimsonAlert,
             onError = Color.White
         )

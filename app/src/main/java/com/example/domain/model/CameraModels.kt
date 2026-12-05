@@ -143,16 +143,29 @@ data class HardwareCapabilities(
     val supportsFaceRetouchExtension: Boolean = false
 )
 
-enum class VideoQualityOption(val label: String, val width: Int, val height: Int) {
-    SD("480p", 720, 480),
-    HD("720p HD", 1280, 720),
-    FHD("1080p Full HD", 1920, 1080),
-    UHD("4K UHD", 3840, 2160)
+enum class PhotoQualityPreset(val label: String, val jpegQuality: Int, val badge: String) {
+    MAX("Máxima", 98, "MAX"),
+    HIGH("Alta", 90, "ALTA"),
+    STANDARD("Estándar", 78, "STD"),
+    LOW("Baja · Ligera", 60, "BAJA")
+}
+
+enum class VideoQualityOption(val label: String, val width: Int, val height: Int, val suggestedBitrateMbps: Int) {
+    SD("480p Baja", 720, 480, 4),
+    HD("720p HD", 1280, 720, 10),
+    FHD("1080p Full HD", 1920, 1080, 24),
+    UHD("4K UHD", 3840, 2160, 45)
 }
 
 enum class VideoCodecOption(val label: String) {
     H264("H.264 / AVC"),
     HEVC("H.265 / HEVC")
+}
+
+enum class VolumeButtonAction(val label: String) {
+    SHUTTER("Disparo / Grabar"),
+    ZOOM("Zoom"),
+    SYSTEM("Volumen sistema")
 }
 
 data class VideoSettingsState(
@@ -206,6 +219,7 @@ data class LiveTelemetry(
     val overexposedPercent: Float = 0f,
     val underexposedPercent: Float = 0f,
     val focusSharpnessScore: Float = 0f,
+    val peakingGrid: FloatArray = FloatArray(48),
     val isLowLightScene: Boolean = false,
     val stabilityScore: Float = 1f,
     val horizonRollDegrees: Float = 0f,
@@ -214,8 +228,16 @@ data class LiveTelemetry(
 ) {
     override fun equals(other: Any?): Boolean = other is LiveTelemetry &&
         averageLuma == other.averageLuma &&
+        focusSharpnessScore == other.focusSharpnessScore &&
         horizonRollDegrees == other.horizonRollDegrees &&
-        stabilityScore == other.stabilityScore
+        stabilityScore == other.stabilityScore &&
+        peakingGrid.contentEquals(other.peakingGrid)
 
-    override fun hashCode(): Int = averageLuma.hashCode() * 31 + horizonRollDegrees.hashCode()
+    override fun hashCode(): Int {
+        var result = averageLuma.hashCode()
+        result = 31 * result + focusSharpnessScore.hashCode()
+        result = 31 * result + horizonRollDegrees.hashCode()
+        result = 31 * result + peakingGrid.contentHashCode()
+        return result
+    }
 }

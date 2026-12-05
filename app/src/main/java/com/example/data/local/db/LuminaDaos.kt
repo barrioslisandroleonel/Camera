@@ -75,6 +75,9 @@ interface CameraProfileDao {
     @Query("SELECT * FROM camera_profiles ORDER BY id ASC")
     fun observeProfiles(): Flow<List<CameraProfileEntity>>
 
+    @Query("SELECT COUNT(*) FROM camera_profiles")
+    suspend fun count(): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(profile: CameraProfileEntity): Long
 

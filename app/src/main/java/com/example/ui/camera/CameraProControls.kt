@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,22 +15,29 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CenterFocusStrong
+import androidx.compose.material.icons.filled.Exposure
+import androidx.compose.material.icons.filled.Grain
+import androidx.compose.material.icons.filled.Iso
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.NightsStay
+import androidx.compose.material.icons.filled.ShutterSpeed
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.camera_pro.ProCameraInteropHelper
@@ -38,18 +46,27 @@ import com.example.domain.model.LiveTelemetry
 import com.example.domain.model.MeteringMode
 import com.example.domain.model.NightProfile
 import com.example.domain.model.ProManualSettings
-import com.example.domain.model.VideoCodecOption
 import com.example.domain.model.VideoQualityOption
 import com.example.domain.model.VideoSettingsState
 import com.example.domain.model.WhiteBalancePreset
+import com.example.ui.common.ProHardwarePill
+import com.example.ui.common.ProPrecisionStepper
+import com.example.ui.common.ProScoreGaugeBar
+import com.example.ui.common.ProTactileSlider
+import com.example.ui.common.ProTelemetryPill
 import com.example.ui.theme.AmberPro
+import com.example.ui.theme.AnodizedButtonBg
+import com.example.ui.theme.BezelHairline
+import com.example.ui.theme.CinemaRecRed
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.EmeraldFocus
-import com.example.ui.theme.PanelGlass
+import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.PanelGlassStrong
 import com.example.ui.theme.SapphireBlue
+import java.util.Locale
 import kotlin.math.roundToInt
 
-private enum class ProParameterTab(val label: String) {
+enum class ProParameterTab(val label: String) {
     ISO("ISO"),
     SHUTTER("OBTURACIÓN"),
     FOCUS("ENFOQUE"),
@@ -63,64 +80,112 @@ fun ProManualControlDeck(
     pro: ProManualSettings,
     caps: HardwareCapabilities,
     telemetry: LiveTelemetry,
+    selectedTab: ProParameterTab,
+    onSelectTab: (ProParameterTab) -> Unit,
     onUpdatePro: ((ProManualSettings) -> ProManualSettings) -> Unit,
+    onResetAuto: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    var selectedTab by remember { mutableStateOf(ProParameterTab.ISO) }
-
+    val hasAnyOverride = !pro.autoIso || !pro.autoShutter || !pro.autoFocus ||
+        pro.whiteBalancePreset != WhiteBalancePreset.AUTO || pro.evIndex != 0 ||
+        pro.aeLocked || pro.awbLocked || pro.focusMagnifyEnabled
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(PanelGlass, RoundedCornerShape(18.dp))
-            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(18.dp))
+            .background(
+                Brush.verticalGradient(listOf(PanelGlassStrong, Color(0xF007090E))),
+                RoundedCornerShape(18.dp)
+            )
+            .border(0.9.dp, BezelHairline, RoundedCornerShape(18.dp))
             .padding(12.dp)
     ) {
+        // Hardware Dial Parameter Tabs + Quick Reset
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
+            if (hasAnyOverride) {
+                ProHardwarePill(
+                    label = "AUTO",
+                    selected = false,
+                    onClick = onResetAuto,
+                    accentColor = EmeraldFocus,
+                    onDarkCanvas = true
+                )
+            }
             ProParameterTab.entries.forEach { tab ->
                 val active = tab == selectedTab
+                val isManualModified = when (tab) {
+                    ProParameterTab.ISO -> !pro.autoIso
+                    ProParameterTab.SHUTTER -> !pro.autoShutter
+                    ProParameterTab.FOCUS -> !pro.autoFocus || pro.focusPeakingEnabled
+                    ProParameterTab.WB -> pro.whiteBalancePreset != WhiteBalancePreset.AUTO || pro.wbTint != 0
+                    ProParameterTab.EV -> pro.evIndex != 0
+                    ProParameterTab.ADVANCED -> pro.aeLocked || pro.awbLocked || pro.histogramEnabled || pro.zebrasEnabled || pro.bracketingEnabled || pro.intervalometerEnabled
+                }
                 val summary = when (tab) {
-                    ProParameterTab.ISO -> if (pro.autoIso) "ISO A" else "ISO ${pro.iso}"
-                    ProParameterTab.SHUTTER -> if (pro.autoShutter) "S AUTO" else ProCameraInteropHelper.formatShutterSpeed(pro.shutterTimeNs)
+                    ProParameterTab.ISO -> if (pro.autoIso) "AUTO" else "${pro.iso}"
+                    ProParameterTab.SHUTTER -> if (pro.autoShutter) "AUTO" else ProCameraInteropHelper.formatShutterSpeed(pro.shutterTimeNs)
                     ProParameterTab.FOCUS -> if (pro.autoFocus) "AF" else "MF"
-                    ProParameterTab.WB -> if (pro.whiteBalancePreset == WhiteBalancePreset.CUSTOM) "${pro.kelvinTemp}K" else pro.whiteBalancePreset.label
-                    ProParameterTab.EV -> String.format("EV %+.1f", pro.evIndex * caps.evStep)
-                    ProParameterTab.ADVANCED -> "PRO+"
+                    ProParameterTab.WB -> if (pro.whiteBalancePreset == WhiteBalancePreset.CUSTOM) "${pro.kelvinTemp}K" else pro.whiteBalancePreset.label.uppercase()
+                    ProParameterTab.EV -> String.format(Locale.US, "%+.1f", pro.evIndex * caps.evStep)
+                    ProParameterTab.ADVANCED -> if (isManualModified) "ON" else "PRO+"
                 }
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
+                        .clip(RoundedCornerShape(11.dp))
                         .background(
-                            if (active) ElectricViolet.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.06f),
-                            RoundedCornerShape(10.dp)
+                            if (active) ElectricViolet.copy(alpha = 0.24f) else AnodizedButtonBg.copy(alpha = 0.72f)
                         )
                         .border(
-                            1.dp,
-                            if (active) ElectricViolet else Color.Transparent,
-                            RoundedCornerShape(10.dp)
+                            width = if (active) 1.2.dp else 0.75.dp,
+                            color = when {
+                                active -> SapphireBlue
+                                isManualModified -> AmberPro.copy(alpha = 0.6f)
+                                else -> BezelHairline
+                            },
+                            shape = RoundedCornerShape(11.dp)
                         )
-                        .clickable { selectedTab = tab }
+                        .clickable { onSelectTab(tab) }
                         .padding(horizontal = 12.dp, vertical = 6.dp)
                         .testTag("pro_tab_${tab.name.lowercase()}")
                 ) {
-                    Text(tab.label, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.68f), fontSize = 9.sp)
-                    Text(summary, style = MaterialTheme.typography.labelSmall, color = if (active) SapphireBlue else Color.White, fontSize = 11.sp)
+                    Text(
+                        text = tab.label,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                        color = if (active) Color.White else Color.White.copy(alpha = 0.62f),
+                        fontSize = 8.sp
+                    )
+                    Text(
+                        text = summary,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = JetBrainsMonoFamily,
+                            fontFeatureSettings = "tnum",
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = when {
+                            active -> SapphireBlue
+                            isManualModified -> AmberPro
+                            else -> Color.White.copy(alpha = 0.9f)
+                        },
+                        fontSize = 11.sp
+                    )
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
         when (selectedTab) {
             ProParameterTab.ISO -> {
                 val range = caps.isoRange
                 if (range == null || !caps.supportsManualSensor) {
                     Text(
-                        "Este sensor solo expone ISO automático (recomendado: ISO ${telemetry.recommendedIso}).",
+                        "Sensor en modo ISO automático • Sugerencia luz actual: ISO ${telemetry.recommendedIso}",
                         style = MaterialTheme.typography.bodySmall,
                         color = AmberPro
                     )
@@ -130,23 +195,30 @@ fun ProManualControlDeck(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            "Sugerencia luz: ISO ${telemetry.recommendedIso} • Rango real: ${range.lower}–${range.upper}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.8f)
+                        ProTelemetryPill(
+                            label = "SUGERIDO",
+                            value = "ISO ${telemetry.recommendedIso}",
+                            dotColor = EmeraldFocus,
+                            accentColor = Color.White
                         )
-                        FilterChip(
+                        ProHardwarePill(
+                            label = if (pro.autoIso) "ISO AUTO" else "ISO MANUAL",
                             selected = pro.autoIso,
                             onClick = { onUpdatePro { it.copy(autoIso = !it.autoIso) } },
-                            label = { Text("Auto") },
-                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = ElectricViolet)
+                            icon = Icons.Default.Iso,
+                            accentColor = AmberPro,
+                            onDarkCanvas = true
                         )
                     }
-                    Slider(
+                    Spacer(modifier = Modifier.height(4.dp))
+                    ProTactileSlider(
+                        label = "Sensibilidad Sensor (${range.lower}–${range.upper})",
                         value = pro.iso.toFloat().coerceIn(range.lower.toFloat(), range.upper.toFloat()),
-                        onValueChange = { v -> onUpdatePro { it.copy(autoIso = false, iso = v.roundToInt()) } },
                         valueRange = range.lower.toFloat()..range.upper.toFloat(),
-                        colors = SliderDefaults.colors(thumbColor = SapphireBlue, activeTrackColor = ElectricViolet)
+                        neutralValue = null,
+                        valueFormatter = { "ISO ${it.roundToInt()}" },
+                        accentColor = if (pro.autoIso) SapphireBlue else AmberPro,
+                        onValueChange = { v -> onUpdatePro { it.copy(autoIso = false, iso = v.roundToInt()) } }
                     )
                 }
             }
@@ -165,18 +237,21 @@ fun ProManualControlDeck(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            "Velocidades reales del sensor (${speeds.first().first} .. ${speeds.last().first})",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.8f)
+                        ProTelemetryPill(
+                            label = "RANGO",
+                            value = "${speeds.first().first} .. ${speeds.last().first}",
+                            accentColor = SapphireBlue
                         )
-                        FilterChip(
+                        ProHardwarePill(
+                            label = if (pro.autoShutter) "OBT. AUTO" else "OBT. MANUAL",
                             selected = pro.autoShutter,
                             onClick = { onUpdatePro { it.copy(autoShutter = !it.autoShutter) } },
-                            label = { Text("Auto") },
-                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = ElectricViolet)
+                            icon = Icons.Default.ShutterSpeed,
+                            accentColor = AmberPro,
+                            onDarkCanvas = true
                         )
                     }
+                    Spacer(modifier = Modifier.height(8.dp))
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -185,10 +260,12 @@ fun ProManualControlDeck(
                     ) {
                         speeds.forEach { (label, ns) ->
                             val selected = !pro.autoShutter && pro.shutterTimeNs == ns
-                            FilterChip(
+                            ProHardwarePill(
+                                label = label,
                                 selected = selected,
                                 onClick = { onUpdatePro { it.copy(autoShutter = false, shutterTimeNs = ns) } },
-                                label = { Text(label, fontSize = 11.sp) }
+                                accentColor = AmberPro,
+                                onDarkCanvas = true
                             )
                         }
                     }
@@ -197,32 +274,49 @@ fun ProManualControlDeck(
 
             ProParameterTab.FOCUS -> {
                 if (!caps.supportsManualFocus) {
-                    Text("Enfoque manual por distancia no disponible en este sensor; usa toque para enfocar.", style = MaterialTheme.typography.bodySmall, color = AmberPro)
+                    Text("Enfoque manual por distancia no disponible en este sensor; usa toque en el visor para enfocar.", style = MaterialTheme.typography.bodySmall, color = AmberPro)
                 } else {
+                    val distLabel = if (pro.focusDistance <= 0.05f) "Infinito (∞)" else String.format(Locale.US, "%.2f m", 1f / pro.focusDistance)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val distLabel = if (pro.focusDistance <= 0.05f) "Infinito (∞)" else String.format("%.2f m", 1f / pro.focusDistance)
-                        Text("Distancia est.: $distLabel", style = MaterialTheme.typography.labelSmall, color = Color.White)
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            FilterChip(
-                                selected = pro.autoFocus,
+                            ProHardwarePill(
+                                label = if (pro.autoFocus) "AF-S/C" else "MANUAL MF",
+                                selected = !pro.autoFocus,
                                 onClick = { onUpdatePro { it.copy(autoFocus = !it.autoFocus) } },
-                                label = { Text("AF") }
+                                icon = Icons.Default.CenterFocusStrong,
+                                accentColor = AmberPro,
+                                onDarkCanvas = true
                             )
-                            FilterChip(
+                            ProHardwarePill(
+                                label = "PEAKING",
                                 selected = pro.focusPeakingEnabled,
                                 onClick = { onUpdatePro { it.copy(focusPeakingEnabled = !it.focusPeakingEnabled) } },
-                                label = { Text("Peaking") }
+                                accentColor = SapphireBlue,
+                                onDarkCanvas = true
+                            )
+                            ProHardwarePill(
+                                label = "LUPA 2x",
+                                selected = pro.focusMagnifyEnabled,
+                                onClick = { onUpdatePro { it.copy(focusMagnifyEnabled = !it.focusMagnifyEnabled) } },
+                                accentColor = ElectricViolet,
+                                onDarkCanvas = true
                             )
                         }
+                        ProTelemetryPill(label = "DIST", value = distLabel, accentColor = SapphireBlue)
                     }
-                    Slider(
-                        value = pro.focusDistance.coerceIn(0f, caps.minFocusDistance),
-                        onValueChange = { d -> onUpdatePro { it.copy(autoFocus = false, focusDistance = d) } },
-                        valueRange = 0f..caps.minFocusDistance.coerceAtLeast(0.1f)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    ProTactileSlider(
+                        label = "Plano Focal (∞  ↔  Macro)",
+                        value = pro.focusDistance.coerceIn(0f, caps.minFocusDistance.coerceAtLeast(0.1f)),
+                        valueRange = 0f..caps.minFocusDistance.coerceAtLeast(0.1f),
+                        neutralValue = 0f,
+                        valueFormatter = { d -> if (d <= 0.05f) "∞" else String.format(Locale.US, "%.2fm", 1f / d) },
+                        accentColor = SapphireBlue,
+                        onValueChange = { d -> onUpdatePro { it.copy(autoFocus = false, focusDistance = d) } }
                     )
                 }
             }
@@ -235,19 +329,51 @@ fun ProManualControlDeck(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     WhiteBalancePreset.entries.forEach { preset ->
-                        FilterChip(
+                        ProHardwarePill(
+                            label = preset.label,
                             selected = pro.whiteBalancePreset == preset,
                             onClick = { onUpdatePro { it.copy(whiteBalancePreset = preset) } },
-                            label = { Text(preset.label, fontSize = 11.sp) }
+                            icon = if (preset == WhiteBalancePreset.DAYLIGHT || preset == WhiteBalancePreset.AUTO) Icons.Default.WbSunny else null,
+                            accentColor = AmberPro,
+                            onDarkCanvas = true
                         )
                     }
                 }
                 if (pro.whiteBalancePreset == WhiteBalancePreset.CUSTOM) {
-                    Text("Temperatura: ${pro.kelvinTemp}K • Matiz: ${pro.wbTint}", style = MaterialTheme.typography.labelSmall, color = Color.White)
-                    Slider(
+                    Spacer(modifier = Modifier.height(6.dp))
+                    ProTactileSlider(
+                        label = "Temperatura Kelvin",
                         value = pro.kelvinTemp.toFloat(),
-                        onValueChange = { k -> onUpdatePro { it.copy(kelvinTemp = k.roundToInt()) } },
-                        valueRange = 2500f..8500f
+                        valueRange = 2500f..8500f,
+                        neutralValue = 5500f,
+                        valueFormatter = { "${it.roundToInt()}K" },
+                        accentColor = AmberPro,
+                        trackGradient = listOf(Color(0xFF60A5FA), Color(0xFFF8FAFC), Color(0xFFF59E0B), Color(0xFFEA580C)),
+                        onValueChange = { k -> onUpdatePro { it.copy(kelvinTemp = k.roundToInt()) } }
+                    )
+                    ProTactileSlider(
+                        label = "Matiz WB (Verde ↔ Magenta)",
+                        value = pro.wbTint.toFloat(),
+                        valueRange = -50f..50f,
+                        neutralValue = 0f,
+                        valueFormatter = { "${it.roundToInt()}" },
+                        accentColor = ElectricViolet,
+                        trackGradient = listOf(Color(0xFF10B981), Color(0xFFF8FAFC), Color(0xFFEC4899)),
+                        onValueChange = { t -> onUpdatePro { it.copy(wbTint = t.roundToInt()) } }
+                    )
+                } else {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    ProTactileSlider(
+                        label = "Ajuste Matiz WB (Verde ↔ Magenta)",
+                        value = pro.wbTint.toFloat(),
+                        valueRange = -50f..50f,
+                        neutralValue = 0f,
+                        valueFormatter = { "${it.roundToInt()}" },
+                        accentColor = ElectricViolet,
+                        trackGradient = listOf(Color(0xFF10B981), Color(0xFFF8FAFC), Color(0xFFEC4899)),
+                        onValueChange = { t ->
+                            onUpdatePro { it.copy(whiteBalancePreset = WhiteBalancePreset.CUSTOM, wbTint = t.roundToInt()) }
+                        }
                     )
                 }
             }
@@ -259,25 +385,32 @@ fun ProManualControlDeck(
                     Text("Compensación EV no expuesta por este hardware.", style = MaterialTheme.typography.bodySmall, color = AmberPro)
                 } else {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(String.format("Compensación EV: %+.2f", pro.evIndex * caps.evStep), style = MaterialTheme.typography.labelSmall, color = Color.White)
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            MeteringMode.entries.forEach { m ->
-                                FilterChip(
-                                    selected = pro.meteringMode == m,
-                                    onClick = { onUpdatePro { it.copy(meteringMode = m) } },
-                                    label = { Text(m.label, fontSize = 10.sp) }
-                                )
-                            }
+                        Text("Medición:", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.7f), fontSize = 10.sp)
+                        MeteringMode.entries.forEach { m ->
+                            ProHardwarePill(
+                                label = m.label,
+                                selected = pro.meteringMode == m,
+                                onClick = { onUpdatePro { it.copy(meteringMode = m) } },
+                                accentColor = SapphireBlue,
+                                onDarkCanvas = true
+                            )
                         }
                     }
-                    Slider(
+                    Spacer(modifier = Modifier.height(4.dp))
+                    ProTactileSlider(
+                        label = "Compensación de Exposición (EV)",
                         value = pro.evIndex.toFloat(),
-                        onValueChange = { ev -> onUpdatePro { it.copy(evIndex = ev.roundToInt()) } },
-                        valueRange = minEv.toFloat()..maxEv.toFloat()
+                        valueRange = minEv.toFloat()..maxEv.toFloat(),
+                        neutralValue = 0f,
+                        valueFormatter = { String.format(Locale.US, "%+.2f EV", it * caps.evStep) },
+                        accentColor = AmberPro,
+                        onValueChange = { ev -> onUpdatePro { it.copy(evIndex = ev.roundToInt()) } }
                     )
                 }
             }
@@ -287,35 +420,137 @@ fun ProManualControlDeck(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
                     if (caps.supportsAeLock) {
-                        FilterChip(selected = pro.aeLocked, onClick = { onUpdatePro { it.copy(aeLocked = !it.aeLocked) } }, label = { Text("Bloqueo AE") })
+                        ProHardwarePill(
+                            label = "AE LOCK",
+                            selected = pro.aeLocked,
+                            onClick = { onUpdatePro { it.copy(aeLocked = !it.aeLocked) } },
+                            icon = Icons.Default.Lock,
+                            accentColor = AmberPro,
+                            onDarkCanvas = true
+                        )
                     }
                     if (caps.supportsAwbLock) {
-                        FilterChip(selected = pro.awbLocked, onClick = { onUpdatePro { it.copy(awbLocked = !it.awbLocked) } }, label = { Text("Bloqueo WB") })
+                        ProHardwarePill(
+                            label = "WB LOCK",
+                            selected = pro.awbLocked,
+                            onClick = { onUpdatePro { it.copy(awbLocked = !it.awbLocked) } },
+                            icon = Icons.Default.Lock,
+                            accentColor = AmberPro,
+                            onDarkCanvas = true
+                        )
                     }
-                    FilterChip(selected = pro.zebrasEnabled, onClick = { onUpdatePro { it.copy(zebrasEnabled = !it.zebrasEnabled) } }, label = { Text("Cebras") })
-                    FilterChip(selected = pro.rgbHistogramEnabled, onClick = { onUpdatePro { it.copy(rgbHistogramEnabled = !it.rgbHistogramEnabled) } }, label = { Text("Hist. RGB") })
-                    FilterChip(selected = pro.bracketingEnabled, onClick = { onUpdatePro { it.copy(bracketingEnabled = !it.bracketingEnabled, intervalometerEnabled = false) } }, label = { Text("Bracketing EV") })
-                    FilterChip(selected = pro.intervalometerEnabled, onClick = { onUpdatePro { it.copy(intervalometerEnabled = !it.intervalometerEnabled, bracketingEnabled = false) } }, label = { Text("Intervalómetro") })
+                    ProHardwarePill(
+                        label = "Histograma",
+                        selected = pro.histogramEnabled,
+                        onClick = { onUpdatePro { it.copy(histogramEnabled = !it.histogramEnabled) } },
+                        accentColor = EmeraldFocus,
+                        onDarkCanvas = true
+                    )
+                    ProHardwarePill(
+                        label = "Cebras",
+                        selected = pro.zebrasEnabled,
+                        onClick = { onUpdatePro { it.copy(zebrasEnabled = !it.zebrasEnabled) } },
+                        accentColor = CinemaRecRed,
+                        onDarkCanvas = true
+                    )
+                    ProHardwarePill(
+                        label = "Hist. RGB",
+                        selected = pro.rgbHistogramEnabled,
+                        onClick = { onUpdatePro { it.copy(histogramEnabled = true, rgbHistogramEnabled = !it.rgbHistogramEnabled) } },
+                        accentColor = SapphireBlue,
+                        onDarkCanvas = true
+                    )
+                    ProHardwarePill(
+                        label = "Bracketing EV",
+                        selected = pro.bracketingEnabled,
+                        onClick = { onUpdatePro { it.copy(bracketingEnabled = !it.bracketingEnabled, intervalometerEnabled = false) } },
+                        icon = Icons.Default.Exposure,
+                        accentColor = ElectricViolet,
+                        onDarkCanvas = true
+                    )
+                    ProHardwarePill(
+                        label = "Intervalómetro",
+                        selected = pro.intervalometerEnabled,
+                        onClick = { onUpdatePro { it.copy(intervalometerEnabled = !it.intervalometerEnabled, bracketingEnabled = false) } },
+                        icon = Icons.Default.Tune,
+                        accentColor = EmeraldFocus,
+                        onDarkCanvas = true
+                    )
                 }
+
+                if (pro.bracketingEnabled) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    ProPrecisionStepper(
+                        label = "Paso Bracketing (3 tomas)",
+                        valueText = "±${pro.bracketingStepEv} pasos EV",
+                        onDecrement = { onUpdatePro { it.copy(bracketingStepEv = (it.bracketingStepEv - 1).coerceAtLeast(1)) } },
+                        onIncrement = { onUpdatePro { it.copy(bracketingStepEv = (it.bracketingStepEv + 1).coerceAtMost(4)) } },
+                        canDecrement = pro.bracketingStepEv > 1,
+                        canIncrement = pro.bracketingStepEv < 4,
+                        accentColor = ElectricViolet
+                    )
+                }
+
+                if (pro.intervalometerEnabled) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ProPrecisionStepper(
+                            label = "Tomas",
+                            valueText = "${pro.intervalShotCount}x",
+                            onDecrement = { onUpdatePro { it.copy(intervalShotCount = (it.intervalShotCount - 1).coerceAtLeast(2)) } },
+                            onIncrement = { onUpdatePro { it.copy(intervalShotCount = (it.intervalShotCount + 1).coerceAtMost(10)) } },
+                            canDecrement = pro.intervalShotCount > 2,
+                            canIncrement = pro.intervalShotCount < 10,
+                            accentColor = EmeraldFocus
+                        )
+                        ProPrecisionStepper(
+                            label = "Intervalo",
+                            valueText = "${pro.intervalSeconds}s",
+                            onDecrement = { onUpdatePro { it.copy(intervalSeconds = (it.intervalSeconds - 1).coerceAtLeast(1)) } },
+                            onIncrement = { onUpdatePro { it.copy(intervalSeconds = (it.intervalSeconds + 1).coerceAtMost(15)) } },
+                            canDecrement = pro.intervalSeconds > 1,
+                            canIncrement = pro.intervalSeconds < 15,
+                            accentColor = SapphireBlue
+                        )
+                    }
+                }
+
                 if (caps.availableApertures.size > 1) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Apertura variable:", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Diafragma físico:", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.78f))
                         caps.availableApertures.forEach { ap ->
-                            FilterChip(
+                            ProHardwarePill(
+                                label = "f/$ap",
                                 selected = pro.selectedAperture == ap,
                                 onClick = { onUpdatePro { it.copy(selectedAperture = ap) } },
-                                label = { Text("f/$ap") }
+                                accentColor = AmberPro,
+                                onDarkCanvas = true
                             )
                         }
                     }
                 } else {
                     val fixedAp = caps.availableApertures.firstOrNull()
                     if (fixedAp != null) {
-                        Text("Apertura física fija del lente: f/$fixedAp (RAW DNG: ${if (caps.supportsRawDng) "Compatible" else "No soportado"})", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.7f))
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ProTelemetryPill(label = "ÓPTICA", value = "f/$fixedAp", accentColor = Color.White)
+                            ProTelemetryPill(
+                                label = "RAW DNG",
+                                value = if (caps.supportsRawDng) "DISPONIBLE" else "NO SOPORTADO",
+                                accentColor = if (caps.supportsRawDng) EmeraldFocus else AmberPro
+                            )
+                        }
                     }
                 }
             }
@@ -334,35 +569,48 @@ fun NightModeSubPanel(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(PanelGlass, RoundedCornerShape(16.dp))
-            .padding(10.dp)
+            .background(PanelGlassStrong, RoundedCornerShape(16.dp))
+            .border(0.8.dp, SapphireBlue.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = if (supportsHardwareNight) "Extensión Nocturna HW + Fusión" else "Fusión Computacional Nocturna",
-                style = MaterialTheme.typography.labelSmall,
-                color = SapphireBlue
+            ProTelemetryPill(
+                label = if (supportsHardwareNight) "HW NIGHT" else "FUSIÓN MULTI-FRAME",
+                value = "${selectedProfile.frameCount} TOMAS",
+                dotColor = SapphireBlue,
+                accentColor = SapphireBlue
             )
-            Text(
-                text = if (stabilityScore > 0.85f) "Estable (${(stabilityScore * 100).roundToInt()}%)" else "Mantén firme el teléfono",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (stabilityScore > 0.85f) EmeraldFocus else AmberPro
+            ProTelemetryPill(
+                label = "PULSO",
+                value = if (stabilityScore > 0.85f) "ESTABLE ${(stabilityScore * 100).roundToInt()}%" else "SUJETA FIRME",
+                dotColor = if (stabilityScore > 0.85f) EmeraldFocus else AmberPro,
+                accentColor = if (stabilityScore > 0.85f) EmeraldFocus else AmberPro
             )
         }
-        Spacer(modifier = Modifier.height(6.dp))
+        ProScoreGaugeBar(
+            label = "Estabilidad giroscopio",
+            scoreText = "${(stabilityScore * 100).roundToInt()}%",
+            fraction = stabilityScore,
+            accentColor = if (stabilityScore > 0.85f) EmeraldFocus else AmberPro
+        )
         Row(
             modifier = Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             NightProfile.entries.forEach { profile ->
-                FilterChip(
+                ProHardwarePill(
+                    label = profile.label,
+                    badgeText = "${profile.frameCount}F",
                     selected = selectedProfile == profile,
                     onClick = { onSelectProfile(profile) },
-                    label = { Text(profile.label, fontSize = 11.sp) }
+                    icon = Icons.Default.NightsStay,
+                    accentColor = SapphireBlue,
+                    onDarkCanvas = true
                 )
             }
         }
@@ -377,24 +625,59 @@ fun PortraitControlSubPanel(
     onUpdate: (Float, Float, Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val simulatedFStop = 16f - (bokeh.coerceIn(0f, 1f) * 14.6f)
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(PanelGlass, RoundedCornerShape(16.dp))
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .background(PanelGlassStrong, RoundedCornerShape(16.dp))
+            .border(0.8.dp, BezelHairline, RoundedCornerShape(16.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Bokeh ${(bokeh * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = Color.White, modifier = Modifier.width(88.dp))
-            Slider(value = bokeh, onValueChange = { onUpdate(it, faceLight, skinSmooth) }, modifier = Modifier.weight(1f))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "ÓPTICA DE RETRATO",
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                color = Color.White.copy(alpha = 0.72f),
+                fontSize = 10.sp
+            )
+            ProTelemetryPill(
+                label = "DIAFRAGMA",
+                value = String.format(Locale.US, "f/%.1f", simulatedFStop),
+                accentColor = AmberPro
+            )
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Luz facial ${(faceLight * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = Color.White, modifier = Modifier.width(88.dp))
-            Slider(value = faceLight, onValueChange = { onUpdate(bokeh, it, skinSmooth) }, modifier = Modifier.weight(1f))
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Suavizado ${(skinSmooth * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = Color.White, modifier = Modifier.width(88.dp))
-            Slider(value = skinSmooth, onValueChange = { onUpdate(bokeh, faceLight, it) }, modifier = Modifier.weight(1f))
-        }
+        ProTactileSlider(
+            label = "Profundidad Bokeh",
+            value = bokeh,
+            valueRange = 0f..1f,
+            neutralValue = 0.55f,
+            valueFormatter = { "f/${String.format(Locale.US, "%.1f", 16f - it * 14.6f)}" },
+            accentColor = AmberPro,
+            onValueChange = { onUpdate(it, faceLight, skinSmooth) }
+        )
+        ProTactileSlider(
+            label = "Iluminación Facial Studio",
+            value = faceLight,
+            valueRange = 0f..1f,
+            neutralValue = 0f,
+            valueFormatter = { "${(it * 100).roundToInt()}%" },
+            accentColor = SapphireBlue,
+            onValueChange = { onUpdate(bokeh, it, skinSmooth) }
+        )
+        ProTactileSlider(
+            label = "Suavizado Natural de Piel",
+            value = skinSmooth,
+            valueRange = 0f..1f,
+            neutralValue = 0f,
+            valueFormatter = { "${(it * 100).roundToInt()}%" },
+            accentColor = ElectricViolet,
+            onValueChange = { onUpdate(bokeh, faceLight, it) }
+        )
     }
 }
 
@@ -403,6 +686,8 @@ fun VideoControlSubPanel(
     video: VideoSettingsState,
     caps: HardwareCapabilities,
     hasAudioPermission: Boolean,
+    audioAmplitude: Double,
+    isRecording: Boolean,
     onRequestAudio: () -> Unit,
     onUpdateVideo: ((VideoSettingsState) -> VideoSettingsState, Boolean) -> Unit,
     modifier: Modifier = Modifier
@@ -410,59 +695,154 @@ fun VideoControlSubPanel(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(PanelGlass, RoundedCornerShape(16.dp))
-            .padding(10.dp)
+            .background(PanelGlassStrong, RoundedCornerShape(16.dp))
+            .border(0.8.dp, if (isRecording) CinemaRecRed.copy(alpha = 0.6f) else BezelHairline, RoundedCornerShape(16.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ProTelemetryPill(
+                label = if (video.isTimeLapse) "T-LAPSE" else "CINE",
+                value = if (video.isTimeLapse) {
+                    "INTERVALO ${video.timeLapseIntervalSec}s • FOTO"
+                } else {
+                    "${video.quality.name} • ${video.fps}FPS • ${video.bitrateMbps}Mbps"
+                },
+                dotColor = if (isRecording) CinemaRecRed else EmeraldFocus,
+                accentColor = Color.White
+            )
+            LiveAudioVuMeter(
+                amplitude = audioAmplitude,
+                audioEnabled = !video.isTimeLapse && video.audioEnabled && hasAudioPermission
+            )
+        }
+        Text(
+            text = "RESOLUCIÓN Y FRECUENCIA",
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+            color = Color.White.copy(alpha = 0.65f),
+            fontSize = 9.sp
+        )
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            val qualities = caps.supportedVideoQualities.ifEmpty { listOf(VideoQualityOption.FHD, VideoQualityOption.HD) }
+            val qualities = caps.supportedVideoQualities.ifEmpty {
+                listOf(VideoQualityOption.UHD, VideoQualityOption.FHD, VideoQualityOption.HD, VideoQualityOption.SD)
+            }
             qualities.forEach { q ->
-                FilterChip(
-                    selected = video.quality == q,
-                    onClick = { onUpdateVideo({ it.copy(quality = q) }, true) },
-                    label = { Text(q.label, fontSize = 11.sp) }
+                ProHardwarePill(
+                    label = q.label,
+                    badgeText = "${q.suggestedBitrateMbps}M",
+                    selected = video.quality == q && !video.isTimeLapse,
+                    onClick = {
+                        onUpdateVideo(
+                            { it.copy(quality = q, bitrateMbps = q.suggestedBitrateMbps, isTimeLapse = false) },
+                            true
+                        )
+                    },
+                    icon = Icons.Default.Videocam,
+                    accentColor = CinemaRecRed,
+                    onDarkCanvas = true
                 )
             }
             val fpsList = caps.supportedHighSpeedFps.ifEmpty { listOf(24, 30) }
             fpsList.forEach { fps ->
-                FilterChip(
-                    selected = video.fps == fps && !video.isSlowMotion,
-                    onClick = { onUpdateVideo({ it.copy(fps = fps, isSlowMotion = (fps == 120)) }, fps == 120 || video.isSlowMotion) },
-                    label = { Text("${fps}fps", fontSize = 11.sp) }
+                ProHardwarePill(
+                    label = if (fps == 120) "120fps SLOW" else "${fps}fps",
+                    selected = !video.isTimeLapse && video.fps == fps && (!video.isSlowMotion || fps == 120),
+                    onClick = { onUpdateVideo({ it.copy(fps = fps, isSlowMotion = (fps == 120), isTimeLapse = false) }, true) },
+                    accentColor = AmberPro,
+                    onDarkCanvas = true
                 )
             }
+            ProHardwarePill(
+                label = "Time-Lapse",
+                selected = video.isTimeLapse,
+                onClick = { onUpdateVideo({ it.copy(isTimeLapse = !it.isTimeLapse, isSlowMotion = false) }, true) },
+                accentColor = SapphireBlue,
+                onDarkCanvas = true
+            )
         }
-        Spacer(modifier = Modifier.height(4.dp))
+        if (video.isTimeLapse) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Intervalo:", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.72f), fontSize = 10.sp)
+                listOf(1, 2, 5, 10).forEach { sec ->
+                    ProHardwarePill(
+                        label = "${sec}s",
+                        selected = video.timeLapseIntervalSec == sec,
+                        onClick = { onUpdateVideo({ it.copy(timeLapseIntervalSec = sec) }, false) },
+                        accentColor = AmberPro,
+                        onDarkCanvas = true
+                    )
+                }
+            }
+        }
+        Text(
+            text = "CALIDAD (BITRATE), ESTABILIZACIÓN Y AUDIO",
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+            color = Color.White.copy(alpha = 0.65f),
+            fontSize = 9.sp
+        )
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            FilterChip(
+            ProHardwarePill(
+                label = if (caps.supportsVideoStabilization) "EIS/OIS Estab." else "Estab. N/D",
                 selected = video.stabilizationEnabled,
-                onClick = { onUpdateVideo({ it.copy(stabilizationEnabled = !it.stabilizationEnabled) }, false) },
+                onClick = { onUpdateVideo({ it.copy(stabilizationEnabled = !it.stabilizationEnabled) }, true) },
                 enabled = caps.supportsVideoStabilization,
-                label = { Text(if (caps.supportsVideoStabilization) "Estabilización" else "Estab. N/D", fontSize = 11.sp) }
+                icon = Icons.Default.Grain,
+                accentColor = SapphireBlue,
+                onDarkCanvas = true
             )
-            FilterChip(
+            ProHardwarePill(
+                label = if (video.audioEnabled && hasAudioPermission) "Mic: Activo" else "Activar Mic",
                 selected = video.audioEnabled && hasAudioPermission,
                 onClick = {
                     if (!hasAudioPermission) onRequestAudio()
                     else onUpdateVideo({ it.copy(audioEnabled = !it.audioEnabled) }, false)
                 },
-                label = { Text(if (video.audioEnabled && hasAudioPermission) "Mic: Activo" else "Activar Mic", fontSize = 11.sp) }
+                icon = if (video.audioEnabled && hasAudioPermission) Icons.Default.Mic else Icons.Default.MicOff,
+                accentColor = EmeraldFocus,
+                onDarkCanvas = true
             )
-            VideoCodecOption.entries.forEach { codec ->
-                FilterChip(
-                    selected = video.codec == codec,
-                    onClick = { onUpdateVideo({ it.copy(codec = codec) }, false) },
-                    label = { Text(codec.label, fontSize = 11.sp) }
+            listOf(
+                4 to "4M Baja",
+                10 to "10M Estándar",
+                24 to "24M Alta",
+                45 to "45M Máx"
+            ).forEach { (mbps, lbl) ->
+                ProHardwarePill(
+                    label = lbl,
+                    selected = video.bitrateMbps == mbps,
+                    onClick = { onUpdateVideo({ it.copy(bitrateMbps = mbps) }, true) },
+                    accentColor = AmberPro,
+                    onDarkCanvas = true
+                )
+            }
+            com.example.domain.model.VideoCodecOption.entries.forEach { codecOpt ->
+                ProHardwarePill(
+                    label = if (codecOpt == com.example.domain.model.VideoCodecOption.HEVC) "HEVC" else "H.264",
+                    selected = video.codec == codecOpt,
+                    onClick = { onUpdateVideo({ it.copy(codec = codecOpt) }, true) },
+                    accentColor = SapphireBlue,
+                    onDarkCanvas = true
                 )
             }
         }

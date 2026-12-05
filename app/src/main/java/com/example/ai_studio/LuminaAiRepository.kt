@@ -29,6 +29,7 @@ private const val TAG = "LuminaAiRepository"
 private const val PRIMARY_TIMEOUT_MS = 25_000L
 private const val FALLBACK_TIMEOUT_MS = 35_000L
 private const val IMAGE_GEN_TIMEOUT_MS = 60_000L
+private const val IMAGE_GEN_FALLBACK_TIMEOUT_MS = 45_000L
 
 class LuminaAiRepository {
 
@@ -110,9 +111,18 @@ class LuminaAiRepository {
         )
     }
 
-    private val imageEditModel by lazy {
+    private val primaryImageEditModel by lazy {
         Firebase.ai.generativeModel(
             modelName = "gemini-nano-banana-2.1",
+            generationConfig = generationConfig {
+                responseModalities = listOf(ResponseModality.IMAGE)
+            }
+        )
+    }
+
+    private val fallbackImageEditModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.1-flash-lite-image",
             generationConfig = generationConfig {
                 responseModalities = listOf(ResponseModality.IMAGE)
             }
@@ -133,44 +143,57 @@ class LuminaAiRepository {
     private suspend fun <T> runWithFallback(
         primary: GenerativeModel,
         fallback: GenerativeModel,
+        primaryTimeoutMs: Long = PRIMARY_TIMEOUT_MS,
+        fallbackTimeoutMs: Long = FALLBACK_TIMEOUT_MS,
         block: suspend (GenerativeModel) -> T
     ): T {
         try {
-            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
+            return withTimeout(primaryTimeoutMs) { block(primary) }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary model timed out; failing over to flash-lite", e)
+            Log.w(TAG, "Primary model timed out; failing over to fallback", e)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (!isTransientAiFailure(e)) throw e
-            Log.w(TAG, "Primary model transient error; failing over", e)
+            if (!isTransientAiFailure(e)) {
+                Log.e(TAG, "Primary model non-transient failure", e)
+                throw e
+            }
+            Log.w(TAG, "Primary model transient error; failing over to fallback", e)
         }
-        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
+        return withTimeout(fallbackTimeoutMs) { block(fallback) }
     }
 
     suspend fun analyzePhotoDiagnostic(bitmap: Bitmap): AiImageDiagnostic {
         val payload = MemoryOptimizer.prepareForAiPayload(bitmap, maxDim = 1280)
-        val prompt = content {
-            image(payload)
-            text(
-                "Analiza técnicamente esta fotografía: nitidez, tipo de desenfoque, ruido, iluminación, contraste, colores, rostros y calidad general. " +
-                    "Devuelve puntuaciones reales y parámetros de corrección equilibrados sin distorsionar la escena original."
-            )
-        }
-
-        val jsonString = runWithFallback(primaryDiagnosticModel, fallbackDiagnosticModel) { model ->
-            val buffer = StringBuilder()
-            model.generateContentStream(prompt).collect { chunk ->
-                chunk.text?.let { buffer.append(it) }
+        val jsonString = try {
+            val prompt = content {
+                image(payload)
+                text(
+                    "Analiza técnicamente esta fotografía: nitidez, tipo de desenfoque, ruido, iluminación, contraste, colores, rostros y calidad general. " +
+                        "Devuelve puntuaciones reales y parámetros de corrección equilibrados sin distorsionar la escena original."
+                )
             }
-            buffer.toString()
+            runWithFallback(primaryDiagnosticModel, fallbackDiagnosticModel) { model ->
+                val buffer = StringBuilder()
+                model.generateContentStream(prompt).collect { chunk ->
+                    chunk.text?.let { buffer.append(it) }
+                }
+                buffer.toString()
+            }
+        } finally {
+            if (payload !== bitmap && !payload.isRecycled) payload.recycle()
         }
 
-        if (payload !== bitmap) payload.recycle()
         if (jsonString.isBlank()) throw IllegalStateException("El modelo devolvió una respuesta vacía.")
 
-        val json = JSONObject(jsonString)
+        val json = try {
+            JSONObject(jsonString)
+        } catch (e: Exception) {
+            Log.e(TAG, "Invalid JSON diagnostic response: $jsonString", e)
+            throw IllegalStateException("La respuesta de diagnóstico de Gemini no tiene formato JSON válido.", e)
+        }
+
         return AiImageDiagnostic(
             sharpnessScore = json.optInt("sharpnessScore", 70).coerceIn(0, 100),
             blurType = json.optString("blurType", "Sin desenfoque crítico"),
@@ -199,28 +222,30 @@ class LuminaAiRepository {
         userQuestion: String,
         onPartialText: (String) -> Unit
     ): String {
-        val payload = MemoryOptimizer.prepareForAiPayload(bitmap, maxDim = 1024)
-        val userContent = content("user") {
-            if (history.isEmpty()) {
-                image(payload)
-            }
-            text(userQuestion)
-        }
-
-        val reply = runWithFallback(primaryChatModel, fallbackChatModel) { model ->
-            val chat = model.startChat(history = history)
-            val buffer = StringBuilder()
-            chat.sendMessageStream(userContent).collect { chunk ->
-                val delta = chunk.text
-                if (!delta.isNullOrEmpty()) {
-                    buffer.append(delta)
-                    onPartialText(buffer.toString())
+        val payload = if (history.isEmpty()) MemoryOptimizer.prepareForAiPayload(bitmap, maxDim = 1024) else null
+        return try {
+            val userContent = content("user") {
+                if (payload != null) {
+                    image(payload)
                 }
+                text(userQuestion)
             }
-            buffer.toString()
+
+            runWithFallback(primaryChatModel, fallbackChatModel) { model ->
+                val chat = model.startChat(history = history)
+                val buffer = StringBuilder()
+                chat.sendMessageStream(userContent).collect { chunk ->
+                    val delta = chunk.text
+                    if (!delta.isNullOrEmpty()) {
+                        buffer.append(delta)
+                        onPartialText(buffer.toString())
+                    }
+                }
+                buffer.toString()
+            }
+        } finally {
+            if (payload != null && payload !== bitmap && !payload.isRecycled) payload.recycle()
         }
-        if (payload !== bitmap) payload.recycle()
-        return reply
     }
 
     suspend fun editOrRestoreImageWithGemini(
@@ -228,14 +253,22 @@ class LuminaAiRepository {
         instruction: String
     ): Bitmap {
         val payload = MemoryOptimizer.prepareForAiPayload(sourceBitmap, maxDim = 1280)
-        val prompt = content {
-            image(payload)
-            text(instruction)
+        val response = try {
+            val prompt = content {
+                image(payload)
+                text(instruction)
+            }
+            runWithFallback(
+                primary = primaryImageEditModel,
+                fallback = fallbackImageEditModel,
+                primaryTimeoutMs = IMAGE_GEN_TIMEOUT_MS,
+                fallbackTimeoutMs = IMAGE_GEN_FALLBACK_TIMEOUT_MS
+            ) { model ->
+                model.generateContent(prompt)
+            }
+        } finally {
+            if (payload !== sourceBitmap && !payload.isRecycled) payload.recycle()
         }
-        val response = withTimeout(IMAGE_GEN_TIMEOUT_MS) {
-            imageEditModel.generateContent(prompt)
-        }
-        if (payload !== sourceBitmap) payload.recycle()
 
         val imagePart = response.candidates.firstOrNull()
             ?.content?.parts?.filterIsInstance<ImagePart>()

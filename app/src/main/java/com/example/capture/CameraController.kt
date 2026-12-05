@@ -7,14 +7,12 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.hardware.camera2.CameraCharacteristics
-import android.hardware.camera2.CaptureResult
-import android.hardware.camera2.DngCreator
 import android.media.MediaActionSound
+import android.media.MediaMetadataRetriever
 import android.net.Uri
-import android.util.Log
+import android.util.Range
 import android.util.Size
 import androidx.camera.camera2.interop.Camera2CameraInfo
-import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.AspectRatio
 import androidx.camera.core.Camera
@@ -48,7 +46,6 @@ import androidx.lifecycle.LifecycleOwner
 import com.example.camera.HardwareCapabilityInspector
 import com.example.camera.LiveFrameAnalyzer
 import com.example.camera_pro.ProCameraInteropHelper
-import com.example.core.MemoryOptimizer
 import com.example.core.StorageManager
 import com.example.domain.model.AspectRatioOption
 import com.example.domain.model.CameraLensInfo
@@ -60,7 +57,6 @@ import com.example.domain.model.ProManualSettings
 import com.example.domain.model.VideoQualityOption
 import com.example.domain.model.VideoSettingsState
 import com.example.permissions.hasPermission
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -69,8 +65,6 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
-
-private const val TAG = "CameraController"
 
 class CameraController(private val context: Context) {
 
@@ -82,15 +76,11 @@ class CameraController(private val context: Context) {
     private var imageAnalysis: ImageAnalysis? = null
     private var videoCapture: VideoCapture<Recorder>? = null
     private var activeRecording: Recording? = null
-    private var currentVideoFile: File? = null
 
     private val cameraExecutor = Executors.newSingleThreadExecutor()
     private val shutterSound by lazy { MediaActionSound() }
 
-    private var lastCaptureResult: CaptureResult? = null
-
     @OptIn(
-        ExperimentalCamera2Interop::class,
         ExperimentalHighSpeedVideo::class,
         ExperimentalSessionConfig::class
     )
@@ -159,7 +149,7 @@ class CameraController(private val context: Context) {
             .setAspectRatioStrategy(AspectRatioStrategy(camXRatio, AspectRatioStrategy.FALLBACK_RULE_AUTO))
         if (selectedResolution != null) {
             resSelectorBuilder.setResolutionStrategy(
-                ResolutionStrategy(selectedResolution, ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)
+                ResolutionStrategy(selectedResolution, ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)
             )
         }
         val resSelector = resSelectorBuilder.build()
@@ -186,41 +176,51 @@ class CameraController(private val context: Context) {
 
         provider.unbindAll()
 
-        if (mode == CaptureMode.VIDEO) {
+        if (mode == CaptureMode.VIDEO && !videoSettings.isTimeLapse) {
             val quality = when (videoSettings.quality) {
                 VideoQualityOption.UHD -> Quality.UHD
                 VideoQualityOption.FHD -> Quality.FHD
                 VideoQualityOption.HD -> Quality.HD
                 VideoQualityOption.SD -> Quality.SD
             }
-            val targetCameraId = selectedLens?.cameraId ?: runCatching {
-                baseSelector.filter(provider.availableCameraInfos).firstOrNull()?.let {
-                    Camera2CameraInfo.from(it).cameraId
-                }
-            }.getOrNull()
-            val hasStandardProfiles = targetCameraId != null &&
-                HardwareCapabilityInspector.hasSupportedStandardEncoderProfiles(targetCameraId)
-
-            val recorderBuilder = Recorder.Builder()
+            val recorder = Recorder.Builder()
                 .setQualitySelector(
-                    QualitySelector.from(quality, FallbackStrategy.lowerQualityOrHigherThan(Quality.SD))
+                    QualitySelector.from(quality, FallbackStrategy.lowerQualityOrHigherThan(quality))
                 )
+                .setVideoCapabilitiesSource(Recorder.VIDEO_CAPABILITIES_SOURCE_CODEC_CAPABILITIES)
                 .setTargetVideoEncodingBitRate(videoSettings.bitrateMbps * 1_000_000)
-            if (!hasStandardProfiles) {
-                recorderBuilder.setVideoCapabilitiesSource(Recorder.VIDEO_CAPABILITIES_SOURCE_CODEC_CAPABILITIES)
-            }
-            val recorder = recorderBuilder.build()
-            val vc = VideoCapture.withOutput(recorder)
-            videoCapture = vc
+                .build()
+
+            val fpsRange = Range(videoSettings.fps, videoSettings.fps)
+            val vcWithFps = VideoCapture.Builder(recorder)
+                .setVideoStabilizationEnabled(videoSettings.stabilizationEnabled)
+                .setTargetFrameRate(fpsRange)
+                .build()
+            val vcFallback = VideoCapture.Builder(recorder)
+                .setVideoStabilizationEnabled(videoSettings.stabilizationEnabled)
+                .build()
+
             imageCapture = null
 
+            // Prefer 3-stream bind (Preview + Video + Live Analysis) so histogram & peaking stay active in Video,
+            // falling back cleanly to 2-stream or default FPS on constrained HALs / emulators.
             val tempCam = runCatching {
-                provider.bindToLifecycle(lifecycleOwner, baseSelector, preview, vc)
+                videoCapture = vcWithFps
+                provider.bindToLifecycle(lifecycleOwner, baseSelector, preview, vcWithFps, analysis)
+            }.recoverCatching {
+                provider.unbindAll()
+                videoCapture = vcWithFps
+                provider.bindToLifecycle(lifecycleOwner, baseSelector, preview, vcWithFps)
+            }.recoverCatching {
+                provider.unbindAll()
+                videoCapture = vcFallback
+                provider.bindToLifecycle(lifecycleOwner, baseSelector, preview, vcFallback)
             }.getOrElse {
                 provider.unbindAll()
                 videoCapture = null
                 provider.bindToLifecycle(lifecycleOwner, baseSelector, preview)
             }
+
             val caps = HardwareCapabilityInspector.inspectCameraCapabilities(
                 context, tempCam.cameraInfo, extManager, baseSelector
             )
@@ -232,6 +232,7 @@ class CameraController(private val context: Context) {
                 if (!hsQualities.isNullOrEmpty()) {
                     val hsRecorder = Recorder.Builder()
                         .setQualitySelector(QualitySelector.from(hsQualities.first()))
+                        .setVideoCapabilitiesSource(Recorder.VIDEO_CAPABILITIES_SOURCE_CODEC_CAPABILITIES)
                         .build()
                     val hsVc = VideoCapture.withOutput(hsRecorder)
                     val hsBuilder = HighSpeedVideoSessionConfig.Builder(hsVc)
@@ -243,6 +244,10 @@ class CameraController(private val context: Context) {
                         provider.unbindAll()
                         videoCapture = hsVc
                         camera = provider.bindToLifecycle(lifecycleOwner, baseSelector, hsBuilder.build())
+                        applyTorchForVideo(flashMode)
+                        ProCameraInteropHelper.applyLiveControls(
+                            camera, mode, proSettings, caps, videoSettings.stabilizationEnabled
+                        )
                         return@withContext caps
                     }
                 }
@@ -274,7 +279,15 @@ class CameraController(private val context: Context) {
             val ic = captureBuilder.build()
             imageCapture = ic
 
-            camera = provider.bindToLifecycle(lifecycleOwner, finalSelector, preview, ic, analysis)
+            camera = runCatching {
+                provider.bindToLifecycle(lifecycleOwner, finalSelector, preview, ic, analysis)
+            }.recoverCatching {
+                provider.unbindAll()
+                provider.bindToLifecycle(lifecycleOwner, baseSelector, preview, ic, analysis)
+            }.getOrElse {
+                provider.unbindAll()
+                provider.bindToLifecycle(lifecycleOwner, baseSelector, preview, ic)
+            }
             val caps = HardwareCapabilityInspector.inspectCameraCapabilities(
                 context, camera!!.cameraInfo, extManager, baseSelector
             )
@@ -334,13 +347,32 @@ class CameraController(private val context: Context) {
         cam.cameraControl.startFocusAndMetering(builder.build())
     }
 
-    fun updateFlashMode(flashMode: FlashModeOption) {
+    fun updateFlashMode(flashMode: FlashModeOption, isVideoMode: Boolean = false) {
         imageCapture?.flashMode = when (flashMode) {
             FlashModeOption.ON -> ImageCapture.FLASH_MODE_ON
             FlashModeOption.AUTO -> ImageCapture.FLASH_MODE_AUTO
             else -> ImageCapture.FLASH_MODE_OFF
         }
-        camera?.cameraControl?.enableTorch(flashMode == FlashModeOption.TORCH)
+        val torchOn = flashMode == FlashModeOption.TORCH || (isVideoMode && flashMode == FlashModeOption.ON)
+        camera?.cameraControl?.enableTorch(torchOn)
+    }
+
+    suspend fun extractVideoFileMetadata(file: File): Triple<Int, Int, Long> = withContext(Dispatchers.IO) {
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(file.absolutePath)
+            val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            val dur = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            val orientedW = if (rot == 90 || rot == 270) h else w
+            val orientedH = if (rot == 90 || rot == 270) w else h
+            Triple(orientedW, orientedH, dur)
+        } catch (_: Exception) {
+            Triple(0, 0, 0L)
+        } finally {
+            runCatching { retriever.release() }
+        }
     }
 
     fun updateLiveProControls(mode: CaptureMode, pro: ProManualSettings, caps: HardwareCapabilities, stab: Boolean) {
@@ -394,7 +426,6 @@ class CameraController(private val context: Context) {
         if (activeRecording != null) return
 
         val file = StorageManager.createTempFile(context, "VID", "mp4")
-        currentVideoFile = file
         val outputOptions = FileOutputOptions.Builder(file).build()
 
         // Fluent immutable builder reassignment pattern per CameraX guidelines

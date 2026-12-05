@@ -53,9 +53,41 @@ class MediaRepository(
     }
 
     suspend fun ensureDefaultProfiles() = withContext(Dispatchers.IO) {
-        // Seed default presets once if empty
-        val existingCount = profileDao.observeProfiles()
-        // Quick safe check using insert only if none present via a simple query is avoided; instead insert default names only on first app launch pref or check count:
+        if (profileDao.count() == 0) {
+            profileDao.insert(
+                CameraProfileEntity(
+                    name = "Cine 24fps",
+                    modeName = "VIDEO",
+                    aspectRatioName = "RATIO_16_9",
+                    outputFormatName = "JPEG",
+                    activeFilterId = "cin_teal_orange",
+                    hdrEnabled = false,
+                    proSettingsJson = "{\"autoIso\":false,\"iso\":200,\"autoShutter\":false,\"shutterTimeNs\":20833333,\"whiteBalancePreset\":\"DAYLIGHT\",\"kelvinTemp\":5500,\"histogramEnabled\":true}"
+                )
+            )
+            profileDao.insert(
+                CameraProfileEntity(
+                    name = "Retrato Editorial",
+                    modeName = "PORTRAIT",
+                    aspectRatioName = "RATIO_4_3",
+                    outputFormatName = "JPEG",
+                    activeFilterId = "por_soft",
+                    hdrEnabled = true,
+                    proSettingsJson = "{\"autoIso\":true,\"iso\":100,\"whiteBalancePreset\":\"DAYLIGHT\",\"kelvinTemp\":5600,\"histogramEnabled\":true}"
+                )
+            )
+            profileDao.insert(
+                CameraProfileEntity(
+                    name = "Nocturno Pro",
+                    modeName = "NIGHT",
+                    aspectRatioName = "RATIO_4_3",
+                    outputFormatName = "PNG",
+                    activeFilterId = "nig_cyber",
+                    hdrEnabled = true,
+                    proSettingsJson = "{\"autoIso\":false,\"iso\":800,\"autoShutter\":false,\"shutterTimeNs\":125000000,\"whiteBalancePreset\":\"CUSTOM\",\"kelvinTemp\":4200,\"focusPeakingEnabled\":true,\"histogramEnabled\":true}"
+                )
+            )
+        }
     }
 
     suspend fun recordCapturedMedia(

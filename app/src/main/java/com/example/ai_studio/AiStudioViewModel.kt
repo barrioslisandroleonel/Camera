@@ -3,6 +3,7 @@ package com.example.ai_studio
 import android.app.Application
 import android.graphics.Bitmap
 import android.net.Uri
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai_deblur.LocalAiImageEngines
@@ -16,6 +17,7 @@ import com.example.domain.model.AiEnhancementPreset
 import com.example.domain.model.AiImageDiagnostic
 import com.example.domain.model.AiOperationState
 import com.example.domain.model.AiStudioTool
+import com.example.domain.model.BackgroundStudioEffect
 import com.example.domain.model.EditorAdjustments
 import com.example.editor.PhotoEditorEngine
 import com.example.filters.FilterLibrary
@@ -31,6 +33,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
+import kotlin.math.min
+
+private const val TAG = "AiStudioViewModel"
 
 data class AiStudioUiState(
     val selectedTool: AiStudioTool = AiStudioTool.AUTO_ENHANCE,
@@ -84,38 +89,58 @@ class AiStudioViewModel(
     val uiState: StateFlow<AiStudioUiState> = _uiState.asStateFlow()
 
     private var activeAiJob: Job? = null
+    private var loadJob: Job? = null
     private var pendingRemoteBlock: (() -> Unit)? = null
     private val geminiChatHistory = mutableListOf<Content>()
+    private var chatHistoryImage: Bitmap? = null
 
     fun selectTool(tool: AiStudioTool) {
         _uiState.update { it.copy(selectedTool = tool) }
     }
 
     fun loadSourceImage(uri: Uri) {
-        viewModelScope.launch {
+        activeAiJob?.cancel()
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
+            clearChatHistoryInternal()
             _uiState.update {
                 it.copy(
                     sourceUri = uri,
                     operationState = AiOperationState.Loading("Cargando fotografía...", 0.1f),
                     maskBrushPoints = emptyList(),
-                    resultBitmap = null
+                    resultBitmap = null,
+                    lastSavedUri = null,
+                    showBeforeOriginal = false,
+                    chatMessages = emptyList(),
+                    chatInput = "",
+                    generativeHistory = emptyList(),
+                    generativePrompt = "",
+                    localBlurSummary = null
                 )
             }
-            val profile = MemoryOptimizer.inspectDeviceProfile(appContext)
-            val bmp = MemoryOptimizer.decodeSampledBitmap(appContext, uri, profile.recommendedPreviewMaxDim)
-            if (bmp == null) {
-                _uiState.update { it.copy(operationState = AiOperationState.Error("No se pudo decodificar la fotografía.")) }
-                return@launch
-            }
-            val blurMetrics = LocalAiImageEngines.analyzeLocalBlur(bmp)
-            geminiChatHistory.clear()
-            _uiState.update {
-                it.copy(
-                    sourceBitmap = bmp,
-                    localBlurSummary = "${blurMetrics.blurTypeLabel} (severidad ${(blurMetrics.severityScore * 100).toInt()}%)" +
-                        if (blurMetrics.isTooBlurredToRecoverFully) " — Desenfoque severo: la reconstrucción será estimada." else "",
-                    operationState = AiOperationState.Idle
-                )
+            try {
+                val profile = MemoryOptimizer.inspectDeviceProfile(appContext)
+                val bmp = MemoryOptimizer.decodeSampledBitmap(appContext, uri, profile.recommendedPreviewMaxDim)
+                if (bmp == null) {
+                    _uiState.update { it.copy(operationState = AiOperationState.Error("No se pudo decodificar la fotografía.")) }
+                    return@launch
+                }
+                val blurMetrics = LocalAiImageEngines.analyzeLocalBlur(bmp)
+                _uiState.update {
+                    it.copy(
+                        sourceBitmap = bmp,
+                        localBlurSummary = "${blurMetrics.blurTypeLabel} (severidad ${(blurMetrics.severityScore * 100).toInt()}%)" +
+                            if (blurMetrics.isTooBlurredToRecoverFully) " — Desenfoque severo: la reconstrucción será estimada." else "",
+                        operationState = AiOperationState.Idle
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Error loading source image for AI Studio", e)
+                _uiState.update {
+                    it.copy(operationState = AiOperationState.Error(e.localizedMessage ?: "Error al cargar la fotografía."))
+                }
             }
         }
     }
@@ -124,6 +149,10 @@ class AiStudioViewModel(
         activeAiJob?.cancel()
         activeAiJob = null
         _uiState.update { it.copy(operationState = AiOperationState.Idle) }
+    }
+
+    fun clearResult() {
+        _uiState.update { it.copy(resultBitmap = null, showBeforeOriginal = false, operationState = AiOperationState.Idle) }
     }
 
     fun toggleCompareOriginal(show: Boolean) = _uiState.update { it.copy(showBeforeOriginal = show) }
@@ -152,7 +181,14 @@ class AiStudioViewModel(
     }
 
     fun addMaskPoint(xNorm: Float, yNorm: Float) {
-        _uiState.update { it.copy(maskBrushPoints = it.maskBrushPoints + (xNorm to yNorm)) }
+        _uiState.update { it.copy(maskBrushPoints = it.maskBrushPoints + (xNorm.coerceIn(0f, 1f) to yNorm.coerceIn(0f, 1f))) }
+    }
+
+    fun undoLastMaskPoint() {
+        _uiState.update {
+            if (it.maskBrushPoints.isEmpty()) it
+            else it.copy(maskBrushPoints = it.maskBrushPoints.dropLast(1))
+        }
     }
 
     fun clearMaskPoints() = _uiState.update { it.copy(maskBrushPoints = emptyList()) }
@@ -207,7 +243,37 @@ class AiStudioViewModel(
         }
     }
 
-    // A. MEJORAR CON IA (Gemini analysis -> real corrections)
+    // A. MEJORAR CON IA (Local instant auto-enhance + Gemini analysis)
+    fun runAutoEnhanceLocal() {
+        val src = _uiState.value.sourceBitmap ?: return
+        val preset = _uiState.value.enhancementPreset
+        val intensity = _uiState.value.enhanceIntensity
+        activeAiJob?.cancel()
+        activeAiJob = viewModelScope.launch {
+            _uiState.update { it.copy(operationState = AiOperationState.Loading("Analizando escena localmente...", 0.4f)) }
+            try {
+                val outBmp = LocalAiImageEngines.applyLocalAutoEnhance(src, preset.multiplier, intensity)
+                logAiToRoom("MEJORAR LOCAL", preset.label, "Balance tonal automático local", isRemote = false)
+                _uiState.update {
+                    it.copy(
+                        resultBitmap = outBmp,
+                        showBeforeOriginal = false,
+                        operationState = AiOperationState.Success(
+                            message = "Mejora local aplicada (${preset.label})",
+                            resultBitmap = outBmp
+                        )
+                    )
+                }
+            } catch (e: CancellationException) {
+                _uiState.update { it.copy(operationState = AiOperationState.Idle) }
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Error in local auto enhance", e)
+                _uiState.update { it.copy(operationState = AiOperationState.Error(e.localizedMessage ?: "Error en mejora local")) }
+            }
+        }
+    }
+
     fun runAutoEnhanceWithAi(settings: LuminaAppSettings) {
         val src = _uiState.value.sourceBitmap ?: return
         checkNetworkAndGate(settings, "Analizar y mejorar fotografía con Gemini") {
@@ -218,25 +284,17 @@ class AiStudioViewModel(
                     val diag = aiRepo.analyzePhotoDiagnostic(src)
                     _uiState.update { it.copy(operationState = AiOperationState.Loading("Aplicando correcciones calibradas...", 0.75f)) }
 
-                    val mult = _uiState.value.enhancementPreset.multiplier * _uiState.value.enhanceIntensity
-                    val adj = EditorAdjustments(
-                        exposure = (diag.suggestedExposure * mult).coerceIn(-1.5f, 1.5f),
-                        contrast = (1f + (diag.suggestedContrast - 1f) * mult).coerceIn(0.75f, 1.5f),
-                        saturation = (1f + (diag.suggestedSaturation - 1f) * mult).coerceIn(0.6f, 1.5f),
-                        shadows = (diag.suggestedShadows * mult).coerceIn(-0.6f, 0.8f),
-                        highlights = (diag.suggestedHighlights * mult).coerceIn(-0.8f, 0.5f),
-                        sharpness = (diag.suggestedSharpness * mult).coerceIn(0f, 1f),
-                        noiseReduction = (diag.suggestedDenoise * mult).coerceIn(0f, 0.9f),
-                        activeFilterId = diag.recommendedFilterId.takeIf { id ->
-                            FilterLibrary.builtInFilters.any { it.id == id }
-                        },
-                        activeFilterIntensity = 0.35f * _uiState.value.enhanceIntensity
+                    val adj = buildAdjustmentsFromDiagnostic(
+                        diag = diag,
+                        preset = _uiState.value.enhancementPreset,
+                        intensity = _uiState.value.enhanceIntensity
                     )
                     val outBmp = PhotoEditorEngine.renderEditedBitmap(src, adj, FilterLibrary.builtInFilters)
                     logAiToRoom("MEJORAR CON IA", _uiState.value.enhancementPreset.label, diag.summary, isRemote = true)
                     _uiState.update {
                         it.copy(
                             resultBitmap = outBmp,
+                            showBeforeOriginal = false,
                             operationState = AiOperationState.Success(
                                 message = "Mejora aplicada (${_uiState.value.enhancementPreset.label})",
                                 resultBitmap = outBmp,
@@ -245,11 +303,13 @@ class AiStudioViewModel(
                         )
                     }
                 } catch (e: TimeoutCancellationException) {
+                    Log.w(TAG, "Gemini auto-enhance timed out", e)
                     _uiState.update { it.copy(operationState = AiOperationState.Error("Tiempo de espera agotado al analizar con Gemini.")) }
                 } catch (e: CancellationException) {
                     _uiState.update { it.copy(operationState = AiOperationState.Idle) }
                     throw e
                 } catch (e: Exception) {
+                    Log.e(TAG, "Gemini auto-enhance failed", e)
                     _uiState.update { it.copy(operationState = AiOperationState.Error(e.localizedMessage ?: "Error en análisis IA")) }
                 }
             }
@@ -266,23 +326,32 @@ class AiStudioViewModel(
             activeAiJob?.cancel()
             activeAiJob = viewModelScope.launch {
                 _uiState.update { it.copy(operationState = AiOperationState.Loading("Ejecutando Deblur Pro local...", 0.4f)) }
-                val out = LocalAiImageEngines.applyLocalDeblurPro(
-                    source = src,
-                    recoveryStrength = state.deblurRecovery,
-                    sharpness = state.deblurSharpness,
-                    denoise = state.deblurDenoise,
-                    texturePreserve = state.deblurTexturePreserve
-                )
-                logAiToRoom("AI Deblur Pro (Local)", blurMetrics.blurTypeLabel, "Recuperación local aplicada", isRemote = false)
-                _uiState.update {
-                    it.copy(
-                        resultBitmap = out,
-                        operationState = AiOperationState.Success(
-                            message = "${blurMetrics.blurTypeLabel} — Procesado localmente.",
-                            resultBitmap = out,
-                            isEstimatedReconstruction = blurMetrics.isTooBlurredToRecoverFully
-                        )
+                try {
+                    val out = LocalAiImageEngines.applyLocalDeblurPro(
+                        source = src,
+                        recoveryStrength = state.deblurRecovery,
+                        sharpness = state.deblurSharpness,
+                        denoise = state.deblurDenoise,
+                        texturePreserve = state.deblurTexturePreserve
                     )
+                    logAiToRoom("AI Deblur Pro (Local)", blurMetrics.blurTypeLabel, "Recuperación local aplicada", isRemote = false)
+                    _uiState.update {
+                        it.copy(
+                            resultBitmap = out,
+                            showBeforeOriginal = false,
+                            operationState = AiOperationState.Success(
+                                message = "${blurMetrics.blurTypeLabel} — Procesado localmente.",
+                                resultBitmap = out,
+                                isEstimatedReconstruction = blurMetrics.isTooBlurredToRecoverFully
+                            )
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    _uiState.update { it.copy(operationState = AiOperationState.Idle) }
+                    throw e
+                } catch (e: Exception) {
+                    Log.e(TAG, "Local Deblur Pro failed", e)
+                    _uiState.update { it.copy(operationState = AiOperationState.Error(e.localizedMessage ?: "Error en Deblur local")) }
                 }
             }
         } else {
@@ -298,6 +367,7 @@ class AiStudioViewModel(
                         _uiState.update {
                             it.copy(
                                 resultBitmap = out,
+                                showBeforeOriginal = false,
                                 operationState = AiOperationState.Success(
                                     message = "Reconstrucción estimada completada (Gemini). Los detalles finos reconstruidos son estimados.",
                                     resultBitmap = out,
@@ -305,10 +375,14 @@ class AiStudioViewModel(
                                 )
                             )
                         }
+                    } catch (e: TimeoutCancellationException) {
+                        Log.w(TAG, "Gemini Deblur timed out", e)
+                        _uiState.update { it.copy(operationState = AiOperationState.Error("Tiempo de espera agotado en Deblur Gemini.")) }
                     } catch (e: CancellationException) {
                         _uiState.update { it.copy(operationState = AiOperationState.Idle) }
                         throw e
                     } catch (e: Exception) {
+                        Log.e(TAG, "Gemini Deblur failed", e)
                         _uiState.update { it.copy(operationState = AiOperationState.Error(e.localizedMessage ?: "Error en Deblur Gemini")) }
                     }
                 }
@@ -324,22 +398,31 @@ class AiStudioViewModel(
             activeAiJob?.cancel()
             activeAiJob = viewModelScope.launch {
                 _uiState.update { it.copy(operationState = AiOperationState.Loading("Escalando ${scale}x en dispositivo...", 0.5f)) }
-                val profile = MemoryOptimizer.inspectDeviceProfile(appContext)
-                val out = LocalAiImageEngines.applyLocalSuperResolution(
-                    source = src,
-                    scaleFactor = scale,
-                    detailEnhance = 0.45f,
-                    maxAllowedDim = profile.recommendedExportMaxDim
-                )
-                logAiToRoom("Super Resolution ${scale}x", "Local", "${out.width}x${out.height}", isRemote = false)
-                _uiState.update {
-                    it.copy(
-                        resultBitmap = out,
-                        operationState = AiOperationState.Success(
-                            message = "Escalado ${scale}x completado (${out.width}×${out.height} px)",
-                            resultBitmap = out
-                        )
+                try {
+                    val profile = MemoryOptimizer.inspectDeviceProfile(appContext)
+                    val out = LocalAiImageEngines.applyLocalSuperResolution(
+                        source = src,
+                        scaleFactor = scale,
+                        detailEnhance = 0.45f,
+                        maxAllowedDim = profile.recommendedExportMaxDim
                     )
+                    logAiToRoom("Super Resolution ${scale}x", "Local", "${out.width}x${out.height}", isRemote = false)
+                    _uiState.update {
+                        it.copy(
+                            resultBitmap = out,
+                            showBeforeOriginal = false,
+                            operationState = AiOperationState.Success(
+                                message = "Escalado ${scale}x completado (${out.width}×${out.height} px)",
+                                resultBitmap = out
+                            )
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    _uiState.update { it.copy(operationState = AiOperationState.Idle) }
+                    throw e
+                } catch (e: Exception) {
+                    Log.e(TAG, "Local Super Resolution failed", e)
+                    _uiState.update { it.copy(operationState = AiOperationState.Error(e.localizedMessage ?: "Error en escalado local")) }
                 }
             }
         } else {
@@ -356,6 +439,7 @@ class AiStudioViewModel(
                         _uiState.update {
                             it.copy(
                                 resultBitmap = out,
+                                showBeforeOriginal = false,
                                 operationState = AiOperationState.Success(
                                     message = "Super Resolution Gemini completado (reconstrucción estimada)",
                                     resultBitmap = out,
@@ -363,10 +447,14 @@ class AiStudioViewModel(
                                 )
                             )
                         }
+                    } catch (e: TimeoutCancellationException) {
+                        Log.w(TAG, "Gemini Super Resolution timed out", e)
+                        _uiState.update { it.copy(operationState = AiOperationState.Error("Tiempo agotado en Super Resolution Gemini.")) }
                     } catch (e: CancellationException) {
                         _uiState.update { it.copy(operationState = AiOperationState.Idle) }
                         throw e
                     } catch (e: Exception) {
+                        Log.e(TAG, "Gemini Super Resolution failed", e)
                         _uiState.update { it.copy(operationState = AiOperationState.Error(e.localizedMessage ?: "Error en Super Resolution")) }
                     }
                 }
@@ -380,13 +468,22 @@ class AiStudioViewModel(
         activeAiJob?.cancel()
         activeAiJob = viewModelScope.launch {
             _uiState.update { it.copy(operationState = AiOperationState.Loading("Limpiando ruido cromático y luminancia...", 0.5f)) }
-            val out = LocalAiImageEngines.applyLocalDenoise(src, _uiState.value.denoiseStrength, _uiState.value.denoisePreserveGrain)
-            logAiToRoom("AI Denoise", "Intensidad ${(_uiState.value.denoiseStrength * 100).toInt()}%", "Ruido reducido", isRemote = false)
-            _uiState.update {
-                it.copy(
-                    resultBitmap = out,
-                    operationState = AiOperationState.Success("Reducción de ruido aplicada", resultBitmap = out)
-                )
+            try {
+                val out = LocalAiImageEngines.applyLocalDenoise(src, _uiState.value.denoiseStrength, _uiState.value.denoisePreserveGrain)
+                logAiToRoom("AI Denoise", "Intensidad ${(_uiState.value.denoiseStrength * 100).toInt()}%", "Ruido reducido", isRemote = false)
+                _uiState.update {
+                    it.copy(
+                        resultBitmap = out,
+                        showBeforeOriginal = false,
+                        operationState = AiOperationState.Success("Reducción de ruido aplicada", resultBitmap = out)
+                    )
+                }
+            } catch (e: CancellationException) {
+                _uiState.update { it.copy(operationState = AiOperationState.Idle) }
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Local AI Denoise failed", e)
+                _uiState.update { it.copy(operationState = AiOperationState.Error(e.localizedMessage ?: "Error al reducir ruido")) }
             }
         }
     }
@@ -398,13 +495,24 @@ class AiStudioViewModel(
             activeAiJob?.cancel()
             activeAiJob = viewModelScope.launch {
                 _uiState.update { it.copy(operationState = AiOperationState.Loading("Optimizando iluminación facial...", 0.5f)) }
-                val out = ComputationalProcessor.applyPortraitComputational(src, bokehStrength = 0.35f, faceLight = 0.45f, skinSmooth = 0.25f)
-                logAiToRoom("AI Portrait (Local)", "Luz facial natural", "Identidad preservada", isRemote = false)
-                _uiState.update {
-                    it.copy(
-                        resultBitmap = out,
-                        operationState = AiOperationState.Success("Retrato mejorado preservando rasgos reales", resultBitmap = out)
-                    )
+                try {
+                    val out = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                        ComputationalProcessor.applyPortraitComputational(src, bokehStrength = 0.35f, faceLight = 0.45f, skinSmooth = 0.25f)
+                    }
+                    logAiToRoom("AI Portrait (Local)", "Luz facial natural", "Identidad preservada", isRemote = false)
+                    _uiState.update {
+                        it.copy(
+                            resultBitmap = out,
+                            showBeforeOriginal = false,
+                            operationState = AiOperationState.Success("Retrato mejorado preservando rasgos reales", resultBitmap = out)
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    _uiState.update { it.copy(operationState = AiOperationState.Idle) }
+                    throw e
+                } catch (e: Exception) {
+                    Log.e(TAG, "Local Portrait AI failed", e)
+                    _uiState.update { it.copy(operationState = AiOperationState.Error(e.localizedMessage ?: "Error en Retrato local")) }
                 }
             }
         } else {
@@ -417,16 +525,22 @@ class AiStudioViewModel(
                             src,
                             "Improve portrait lighting, balance natural skin tones, lift facial shadows, enhance eye clarity naturally while strictly preserving the person's real face and identity."
                         )
+                        logAiToRoom("AI Portrait (Gemini)", "Iluminación estudio", "Retrato mejorado", isRemote = true)
                         _uiState.update {
                             it.copy(
                                 resultBitmap = out,
+                                showBeforeOriginal = false,
                                 operationState = AiOperationState.Success("Retrato mejorado con Gemini", resultBitmap = out)
                             )
                         }
+                    } catch (e: TimeoutCancellationException) {
+                        Log.w(TAG, "Gemini Portrait timed out", e)
+                        _uiState.update { it.copy(operationState = AiOperationState.Error("Tiempo agotado en AI Portrait Gemini.")) }
                     } catch (e: CancellationException) {
                         _uiState.update { it.copy(operationState = AiOperationState.Idle) }
                         throw e
                     } catch (e: Exception) {
+                        Log.e(TAG, "Gemini Portrait failed", e)
                         _uiState.update { it.copy(operationState = AiOperationState.Error(e.localizedMessage ?: "Error en AI Portrait")) }
                     }
                 }
@@ -446,13 +560,22 @@ class AiStudioViewModel(
             activeAiJob?.cancel()
             activeAiJob = viewModelScope.launch {
                 _uiState.update { it.copy(operationState = AiOperationState.Loading("Eliminando selección localmente...", 0.5f)) }
-                val out = LocalAiImageEngines.applyLocalPatchInpaint(src, points)
-                logAiToRoom("AI Object Remover (Local)", "${points.size} puntos", "Relleno local", isRemote = false)
-                _uiState.update {
-                    it.copy(
-                        resultBitmap = out,
-                        operationState = AiOperationState.Success("Objeto eliminado (relleno local estimado)", resultBitmap = out, isEstimatedReconstruction = true)
-                    )
+                try {
+                    val out = LocalAiImageEngines.applyLocalPatchInpaint(src, points)
+                    logAiToRoom("AI Object Remover (Local)", "${points.size} puntos", "Relleno local", isRemote = false)
+                    _uiState.update {
+                        it.copy(
+                            resultBitmap = out,
+                            showBeforeOriginal = false,
+                            operationState = AiOperationState.Success("Objeto eliminado (relleno local estimado)", resultBitmap = out, isEstimatedReconstruction = true)
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    _uiState.update { it.copy(operationState = AiOperationState.Idle) }
+                    throw e
+                } catch (e: Exception) {
+                    Log.e(TAG, "Local Object Remover failed", e)
+                    _uiState.update { it.copy(operationState = AiOperationState.Error(e.localizedMessage ?: "Error en relleno local")) }
                 }
             }
         } else {
@@ -460,15 +583,15 @@ class AiStudioViewModel(
                 activeAiJob?.cancel()
                 activeAiJob = viewModelScope.launch {
                     _uiState.update { it.copy(operationState = AiOperationState.Loading("Aplicando inpainting generativo con Gemini...", 0.4f)) }
+                    var annotated: Bitmap? = null
                     try {
-                        // Draw subtle red marker overlay on copy so Gemini sees exact region to remove
-                        val annotated = src.copy(Bitmap.Config.ARGB_8888, true)
+                        annotated = src.copy(Bitmap.Config.ARGB_8888, true)
                         val canvas = android.graphics.Canvas(annotated)
                         val paint = android.graphics.Paint().apply {
                             color = android.graphics.Color.argb(180, 255, 45, 85)
                             style = android.graphics.Paint.Style.FILL
                         }
-                        val rad = (kotlin.math.min(annotated.width, annotated.height) * 0.045f)
+                        val rad = (min(annotated.width, annotated.height) * 0.045f)
                         points.forEach { (nx, ny) ->
                             canvas.drawCircle(nx * annotated.width, ny * annotated.height, rad, paint)
                         }
@@ -476,19 +599,25 @@ class AiStudioViewModel(
                             annotated,
                             "Remove the objects or distractions highlighted in red translucent brush strokes and cleanly inpaint the background seamlessly so nothing remains of the red marks."
                         )
-                        annotated.recycle()
                         logAiToRoom("AI Object Remover (Gemini)", "${points.size} zonas", "Inpainting completado", isRemote = true)
                         _uiState.update {
                             it.copy(
                                 resultBitmap = out,
+                                showBeforeOriginal = false,
                                 operationState = AiOperationState.Success("Elementos eliminados con Gemini (inpainting estimado)", resultBitmap = out, isEstimatedReconstruction = true)
                             )
                         }
+                    } catch (e: TimeoutCancellationException) {
+                        Log.w(TAG, "Gemini Object Remover timed out", e)
+                        _uiState.update { it.copy(operationState = AiOperationState.Error("Tiempo agotado al eliminar objetos con Gemini.")) }
                     } catch (e: CancellationException) {
                         _uiState.update { it.copy(operationState = AiOperationState.Idle) }
                         throw e
                     } catch (e: Exception) {
+                        Log.e(TAG, "Gemini Object Remover failed", e)
                         _uiState.update { it.copy(operationState = AiOperationState.Error(e.localizedMessage ?: "Error en Object Remover")) }
+                    } finally {
+                        if (annotated != null && annotated !== src && !annotated.isRecycled) annotated.recycle()
                     }
                 }
             }
@@ -502,21 +631,31 @@ class AiStudioViewModel(
             activeAiJob?.cancel()
             activeAiJob = viewModelScope.launch {
                 _uiState.update { it.copy(operationState = AiOperationState.Loading("Segmentando sujeto...", 0.5f)) }
-                val effect = when (mode) {
-                    "TRANSPARENT" -> com.example.domain.model.BackgroundStudioEffect.TRANSPARENT_CUTOUT
-                    "STUDIO_LOCAL" -> com.example.domain.model.BackgroundStudioEffect.STUDIO_DARK
-                    else -> com.example.domain.model.BackgroundStudioEffect.BOKEH_BLUR
-                }
-                val out = PhotoEditorEngine.renderEditedBitmap(
-                    src,
-                    EditorAdjustments(backgroundEffect = effect),
-                    FilterLibrary.builtInFilters
-                )
-                _uiState.update {
-                    it.copy(
-                        resultBitmap = out,
-                        operationState = AiOperationState.Success("Fondo procesado ($mode)", resultBitmap = out)
+                try {
+                    val effect = when (mode) {
+                        "TRANSPARENT" -> BackgroundStudioEffect.TRANSPARENT_CUTOUT
+                        "STUDIO_LOCAL" -> BackgroundStudioEffect.STUDIO_DARK
+                        else -> BackgroundStudioEffect.BOKEH_BLUR
+                    }
+                    val out = PhotoEditorEngine.renderEditedBitmap(
+                        src,
+                        EditorAdjustments(backgroundEffect = effect),
+                        FilterLibrary.builtInFilters
                     )
+                    logAiToRoom("AI Background Studio (Local)", mode, "Fondo procesado localmente", isRemote = false)
+                    _uiState.update {
+                        it.copy(
+                            resultBitmap = out,
+                            showBeforeOriginal = false,
+                            operationState = AiOperationState.Success("Fondo procesado (${effect.label})", resultBitmap = out)
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    _uiState.update { it.copy(operationState = AiOperationState.Idle) }
+                    throw e
+                } catch (e: Exception) {
+                    Log.e(TAG, "Local Background Studio failed", e)
+                    _uiState.update { it.copy(operationState = AiOperationState.Error(e.localizedMessage ?: "Error al procesar fondo")) }
                 }
             }
         } else {
@@ -534,13 +673,18 @@ class AiStudioViewModel(
                         _uiState.update {
                             it.copy(
                                 resultBitmap = out,
+                                showBeforeOriginal = false,
                                 operationState = AiOperationState.Success("Fondo sustituido con Gemini", resultBitmap = out, isEstimatedReconstruction = true)
                             )
                         }
+                    } catch (e: TimeoutCancellationException) {
+                        Log.w(TAG, "Gemini Background Studio timed out", e)
+                        _uiState.update { it.copy(operationState = AiOperationState.Error("Tiempo agotado al sustituir fondo con Gemini.")) }
                     } catch (e: CancellationException) {
                         _uiState.update { it.copy(operationState = AiOperationState.Idle) }
                         throw e
                     } catch (e: Exception) {
+                        Log.e(TAG, "Gemini Background Studio failed", e)
                         _uiState.update { it.copy(operationState = AiOperationState.Error(e.localizedMessage ?: "Error en Background Studio")) }
                     }
                 }
@@ -556,12 +700,22 @@ class AiStudioViewModel(
             activeAiJob?.cancel()
             activeAiJob = viewModelScope.launch {
                 _uiState.update { it.copy(operationState = AiOperationState.Loading("Restaurando contraste y deterioro...", 0.5f)) }
-                val out = LocalAiImageEngines.applyLocalPhotoRestore(src, colorize)
-                _uiState.update {
-                    it.copy(
-                        resultBitmap = out,
-                        operationState = AiOperationState.Success("Restauración local aplicada", resultBitmap = out)
-                    )
+                try {
+                    val out = LocalAiImageEngines.applyLocalPhotoRestore(src, colorize)
+                    logAiToRoom("AI Photo Restore (Local)", if (colorize) "Con color cálido" else "Sin colorizar", "Restauración local", isRemote = false)
+                    _uiState.update {
+                        it.copy(
+                            resultBitmap = out,
+                            showBeforeOriginal = false,
+                            operationState = AiOperationState.Success("Restauración local aplicada", resultBitmap = out)
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    _uiState.update { it.copy(operationState = AiOperationState.Idle) }
+                    throw e
+                } catch (e: Exception) {
+                    Log.e(TAG, "Local Photo Restore failed", e)
+                    _uiState.update { it.copy(operationState = AiOperationState.Error(e.localizedMessage ?: "Error en restauración local")) }
                 }
             }
         } else {
@@ -579,13 +733,18 @@ class AiStudioViewModel(
                         _uiState.update {
                             it.copy(
                                 resultBitmap = out,
+                                showBeforeOriginal = false,
                                 operationState = AiOperationState.Success("Fotografía restaurada (reconstrucción estimada)", resultBitmap = out, isEstimatedReconstruction = true)
                             )
                         }
+                    } catch (e: TimeoutCancellationException) {
+                        Log.w(TAG, "Gemini Photo Restore timed out", e)
+                        _uiState.update { it.copy(operationState = AiOperationState.Error("Tiempo agotado al restaurar con Gemini.")) }
                     } catch (e: CancellationException) {
                         _uiState.update { it.copy(operationState = AiOperationState.Idle) }
                         throw e
                     } catch (e: Exception) {
+                        Log.e(TAG, "Gemini Photo Restore failed", e)
                         _uiState.update { it.copy(operationState = AiOperationState.Error(e.localizedMessage ?: "Error en restauración")) }
                     }
                 }
@@ -609,15 +768,20 @@ class AiStudioViewModel(
                     _uiState.update {
                         it.copy(
                             resultBitmap = out,
+                            showBeforeOriginal = false,
                             generativeHistory = it.generativeHistory + prompt,
                             generativePrompt = "",
                             operationState = AiOperationState.Success("Instrucción aplicada", resultBitmap = out, isEstimatedReconstruction = true)
                         )
                     }
+                } catch (e: TimeoutCancellationException) {
+                    Log.w(TAG, "Gemini Generative Edit timed out", e)
+                    _uiState.update { it.copy(operationState = AiOperationState.Error("Tiempo agotado en edición generativa Gemini.")) }
                 } catch (e: CancellationException) {
                     _uiState.update { it.copy(operationState = AiOperationState.Idle) }
                     throw e
                 } catch (e: Exception) {
+                    Log.e(TAG, "Gemini Generative Edit failed", e)
                     _uiState.update { it.copy(operationState = AiOperationState.Error(e.localizedMessage ?: "Error en edición generativa")) }
                 }
             }
@@ -653,11 +817,18 @@ class AiStudioViewModel(
                     )
                     if (geminiChatHistory.isEmpty()) {
                         val payload = MemoryOptimizer.prepareForAiPayload(src, 1024)
+                        chatHistoryImage = payload
                         geminiChatHistory.add(content("user") { image(payload); text(q) })
                     } else {
                         geminiChatHistory.add(content("user") { text(q) })
                     }
                     geminiChatHistory.add(content("model") { text(replyText) })
+
+                    // Cap history to 12 entries while preserving initial image turn [0,1]
+                    while (geminiChatHistory.size > 12) {
+                        geminiChatHistory.removeAt(2)
+                        geminiChatHistory.removeAt(2)
+                    }
 
                     val botMsg = AiChatMessage(
                         id = UUID.randomUUID().toString(),
@@ -666,6 +837,7 @@ class AiStudioViewModel(
                         actionableAdjustment = inferQuickActionFromReply(replyText),
                         actionLabel = "Aplicar mejora sugerida"
                     )
+                    logAiToRoom("Asistente Fotográfico IA", q, replyText.take(160), isRemote = true)
                     _uiState.update {
                         it.copy(
                             chatMessages = it.chatMessages + botMsg,
@@ -673,11 +845,13 @@ class AiStudioViewModel(
                         )
                     }
                 } catch (e: TimeoutCancellationException) {
+                    Log.w(TAG, "Gemini chat timed out", e)
                     _uiState.update { it.copy(operationState = AiOperationState.Error("Tiempo agotado en asistente Gemini.")) }
                 } catch (e: CancellationException) {
                     _uiState.update { it.copy(operationState = AiOperationState.Idle) }
                     throw e
                 } catch (e: Exception) {
+                    Log.e(TAG, "Gemini chat failed", e)
                     _uiState.update { it.copy(operationState = AiOperationState.Error(e.localizedMessage ?: "Error en asistente Gemini")) }
                 }
             }
@@ -687,12 +861,20 @@ class AiStudioViewModel(
     fun applyAssistantSuggestedAdjustment(adj: EditorAdjustments) {
         val src = _uiState.value.sourceBitmap ?: return
         viewModelScope.launch {
-            val out = PhotoEditorEngine.renderEditedBitmap(src, adj, FilterLibrary.builtInFilters)
-            _uiState.update {
-                it.copy(
-                    resultBitmap = out,
-                    operationState = AiOperationState.Success("Recomendación del asistente aplicada", resultBitmap = out)
-                )
+            try {
+                val out = PhotoEditorEngine.renderEditedBitmap(src, adj, FilterLibrary.builtInFilters)
+                _uiState.update {
+                    it.copy(
+                        resultBitmap = out,
+                        showBeforeOriginal = false,
+                        operationState = AiOperationState.Success("Recomendación del asistente aplicada", resultBitmap = out)
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to apply assistant suggestion", e)
+                _uiState.update { it.copy(operationState = AiOperationState.Error(e.localizedMessage ?: "No se pudo aplicar recomendación")) }
             }
         }
     }
@@ -715,7 +897,31 @@ class AiStudioViewModel(
         )
     }
 
-    fun saveAiResultToGallery(settings: LuminaAppSettings) {
+    fun buildAdjustmentsFromDiagnostic(
+        diag: AiImageDiagnostic,
+        preset: AiEnhancementPreset = _uiState.value.enhancementPreset,
+        intensity: Float = _uiState.value.enhanceIntensity
+    ): EditorAdjustments {
+        val mult = preset.multiplier * intensity
+        return EditorAdjustments(
+            exposure = (diag.suggestedExposure * mult).coerceIn(-1.5f, 1.5f),
+            contrast = (1f + (diag.suggestedContrast - 1f) * mult).coerceIn(0.75f, 1.5f),
+            saturation = (1f + (diag.suggestedSaturation - 1f) * mult).coerceIn(0.6f, 1.5f),
+            shadows = (diag.suggestedShadows * mult).coerceIn(-0.6f, 0.8f),
+            highlights = (diag.suggestedHighlights * mult).coerceIn(-0.8f, 0.5f),
+            sharpness = (diag.suggestedSharpness * mult).coerceIn(0f, 1f),
+            noiseReduction = (diag.suggestedDenoise * mult).coerceIn(0f, 0.9f),
+            activeFilterId = diag.recommendedFilterId.takeIf { id ->
+                FilterLibrary.builtInFilters.any { it.id == id }
+            },
+            activeFilterIntensity = (0.35f * intensity).coerceIn(0f, 1f)
+        )
+    }
+
+    fun saveAiResultToGallery(
+        settings: LuminaAppSettings,
+        onSaved: ((savedUri: Uri, originalUri: Uri?) -> Unit)? = null
+    ) {
         val bmp = _uiState.value.resultBitmap ?: return
         val origUri = _uiState.value.sourceUri
         val fmt = if (_uiState.value.selectedTool == AiStudioTool.SUPER_RES) {
@@ -724,7 +930,7 @@ class AiStudioViewModel(
             settings.exportFormat
         }
         viewModelScope.launch {
-            val res = StorageManager.saveBitmapToGalleryAndLocal(
+            val res = StorageManager.saveBitmapWithMetadata(
                 context = appContext,
                 bitmap = bmp,
                 format = fmt,
@@ -732,26 +938,28 @@ class AiStudioViewModel(
                 folderName = settings.photoFolderName,
                 filePrefix = "AI"
             )
-            res.onSuccess { (uri, bytes) ->
+            res.onSuccess { saved ->
                 mediaRepo.recordCapturedMedia(
-                    uri = uri,
-                    originalUri = origUri ?: uri,
-                    displayName = uri.lastPathSegment ?: "AI_${System.currentTimeMillis()}",
-                    mimeType = fmt.mimeType,
+                    uri = saved.uri,
+                    originalUri = origUri ?: saved.losslessMasterUri ?: saved.uri,
+                    displayName = saved.uri.lastPathSegment ?: "AI_${System.currentTimeMillis()}",
+                    mimeType = saved.effectiveFormat.mimeType,
                     isAiEnhanced = true,
                     albumName = settings.photoFolderName,
                     captureMode = _uiState.value.selectedTool.name,
-                    sizeBytes = bytes,
+                    sizeBytes = saved.sizeBytes,
                     width = bmp.width,
                     height = bmp.height
                 )
                 _uiState.update {
                     it.copy(
-                        lastSavedUri = uri,
+                        lastSavedUri = saved.uri,
                         operationState = AiOperationState.Success("Resultado guardado sin alterar el original", resultBitmap = bmp)
                     )
                 }
+                onSaved?.invoke(saved.uri, origUri)
             }.onFailure { e ->
+                Log.e(TAG, "Error saving AI result", e)
                 _uiState.update { it.copy(operationState = AiOperationState.Error(e.localizedMessage ?: "Error al guardar")) }
             }
         }
@@ -766,5 +974,16 @@ class AiStudioViewModel(
             summary = summary,
             isRemoteGemini = isRemote
         )
+    }
+
+    private fun clearChatHistoryInternal() {
+        geminiChatHistory.clear()
+        chatHistoryImage?.let { if (!it.isRecycled) it.recycle() }
+        chatHistoryImage = null
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        clearChatHistoryInternal()
     }
 }

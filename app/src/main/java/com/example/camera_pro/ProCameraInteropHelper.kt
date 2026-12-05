@@ -28,8 +28,8 @@ object ProCameraInteropHelper {
             val cam2Control = Camera2CameraControl.from(cam.cameraControl)
             val options = CaptureRequestOptions.Builder()
 
-            val isPro = mode == CaptureMode.PRO
-            val useManualExposure = isPro && (!pro.autoIso || !pro.autoShutter) && caps.supportsManualSensor
+            val hasCustomExposure = !pro.autoIso || !pro.autoShutter
+            val useManualExposure = hasCustomExposure && caps.supportsManualSensor
 
             if (useManualExposure) {
                 options.setCaptureRequestOption(
@@ -93,7 +93,7 @@ object ProCameraInteropHelper {
             }
 
             // Manual focus vs Continuous AF
-            if (isPro && !pro.autoFocus && caps.supportsManualFocus) {
+            if (!pro.autoFocus && caps.supportsManualFocus) {
                 options.setCaptureRequestOption(
                     CaptureRequest.CONTROL_AF_MODE,
                     CaptureRequest.CONTROL_AF_MODE_OFF
@@ -117,7 +117,7 @@ object ProCameraInteropHelper {
             }
 
             // White balance
-            if (isPro && pro.whiteBalancePreset != WhiteBalancePreset.AUTO) {
+            if (pro.whiteBalancePreset != WhiteBalancePreset.AUTO) {
                 when (pro.whiteBalancePreset) {
                     WhiteBalancePreset.DAYLIGHT -> options.setCaptureRequestOption(
                         CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_DAYLIGHT

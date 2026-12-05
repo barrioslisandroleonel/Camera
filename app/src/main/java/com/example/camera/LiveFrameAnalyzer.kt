@@ -44,6 +44,10 @@ class LiveFrameAnalyzer(
             var overCount = 0
             var underCount = 0
             var edgeEnergy = 0L
+            val peakingCols = 8
+            val peakingRows = 6
+            val cellEdgeSums = LongArray(peakingCols * peakingRows)
+            val cellCounts = IntArray(peakingCols * peakingRows)
 
             val step = 8
             val uBuf = uPlane?.buffer
@@ -56,6 +60,7 @@ class LiveFrameAnalyzer(
             for (y in step until height - step step step) {
                 val rowOffset = y * yRowStride
                 val uvRow = y / 2
+                val cellY = ((y * peakingRows) / height.coerceAtLeast(1)).coerceIn(0, peakingRows - 1)
                 for (x in step until width - step step step) {
                     val idx = rowOffset + x
                     if (idx >= yBuf.limit()) continue
@@ -72,7 +77,12 @@ class LiveFrameAnalyzer(
                     if (rightIdx < yBuf.limit() && downIdx < yBuf.limit()) {
                         val yr = yBuf.get(rightIdx).toInt() and 0xFF
                         val yd = yBuf.get(downIdx).toInt() and 0xFF
-                        edgeEnergy += abs(yVal - yr) + abs(yVal - yd)
+                        val localEdge = abs(yVal - yr) + abs(yVal - yd)
+                        edgeEnergy += localEdge
+                        val cellX = ((x * peakingCols) / width.coerceAtLeast(1)).coerceIn(0, peakingCols - 1)
+                        val cellIdx = cellY * peakingCols + cellX
+                        cellEdgeSums[cellIdx] += localEdge
+                        cellCounts[cellIdx]++
                     }
 
                     // Approximate RGB from YUV_420_888 for live RGB histogram
@@ -107,6 +117,10 @@ class LiveFrameAnalyzer(
                 val rNorm = FloatArray(32) { rBins[it].toFloat() / maxRgbBin }
                 val gNorm = FloatArray(32) { gBins[it].toFloat() / maxRgbBin }
                 val bNorm = FloatArray(32) { bBins[it].toFloat() / maxRgbBin }
+                val peakingNorm = FloatArray(peakingCols * peakingRows) { i ->
+                    val cnt = cellCounts[i].coerceAtLeast(1)
+                    ((cellEdgeSums[i].toFloat() / cnt) / 48f).coerceIn(0f, 1f)
+                }
 
                 val avgLuma = (lumaSum.toFloat() / sampleCount) / 255f
                 val overPct = overCount.toFloat() / sampleCount
@@ -131,6 +145,7 @@ class LiveFrameAnalyzer(
                         overexposedPercent = overPct,
                         underexposedPercent = underPct,
                         focusSharpnessScore = sharpness,
+                        peakingGrid = peakingNorm,
                         isLowLightScene = lowLight,
                         recommendedIso = recIso
                     )

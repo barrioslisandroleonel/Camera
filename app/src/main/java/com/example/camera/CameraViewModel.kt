@@ -8,8 +8,10 @@ import androidx.camera.view.PreviewView
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.viewModelScope
+import com.example.ai_deblur.LocalAiImageEngines
 import com.example.capture.CameraController
 import com.example.core.DeviceResourceProfile
+import com.example.core.ExifWriteMetadata
 import com.example.core.MemoryOptimizer
 import com.example.core.OutputImageFormat
 import com.example.core.StorageManager
@@ -26,19 +28,27 @@ import com.example.domain.model.GridOverlayType
 import com.example.domain.model.HardwareCapabilities
 import com.example.domain.model.LiveTelemetry
 import com.example.domain.model.NightProfile
+import com.example.domain.model.PhotoQualityPreset
 import com.example.domain.model.ProManualSettings
 import com.example.domain.model.TimerOption
 import com.example.domain.model.UserCameraProfile
+import com.example.domain.model.VideoQualityOption
 import com.example.domain.model.VideoSettingsState
+import com.example.domain.model.VolumeButtonAction
+import com.example.domain.model.WhiteBalancePreset
 import com.example.domain.model.ZoomType
 import com.example.filters.FilterLibrary
 import com.example.image_processing.ComputationalProcessor
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -78,10 +88,12 @@ data class CameraUiState(
     val recordingDurationMs: Long = 0L,
     val audioAmplitude: Double = 0.0,
     val lastCapturedUri: Uri? = null,
+    val lastCapturedIsVideo: Boolean = false,
     val statusBanner: String? = null,
     val errorBanner: String? = null,
     val showQuickFilters: Boolean = false,
     val showProDrawer: Boolean = false,
+    val showSceneDrawer: Boolean = false,
     val showGridAndToolsMenu: Boolean = false,
     val focusPointNormalized: Pair<Float, Float>? = null,
     val focusLocked: Boolean = false
@@ -102,8 +114,14 @@ class CameraViewModel(
 
     private var timerJob: Job? = null
     private var burstJob: Job? = null
+    private var timeLapseJob: Job? = null
     private var bindJob: Job? = null
     private var rebindCallback: (() -> Unit)? = null
+    private var persistedResolutionIndex: Int = 0
+    private var hasAppliedInitialPrefs = false
+    private var hasBoundOnce = false
+    private val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+    private val proSettingsAdapter = moshi.adapter(ProManualSettings::class.java)
 
     init {
         refreshSystemStats()
@@ -111,7 +129,16 @@ class CameraViewModel(
             val lenses = HardwareCapabilityInspector.discoverAvailableLenses(appContext)
             val backMain = lenses.firstOrNull { !it.isFront && abs(it.zoomEquivalent - 1f) < 0.2f }
                 ?: lenses.firstOrNull { !it.isFront }
-            _uiState.update { it.copy(availableLenses = lenses, selectedLens = backMain) }
+            val hadLens = _uiState.value.selectedLens != null
+            _uiState.update { cur ->
+                cur.copy(
+                    availableLenses = lenses,
+                    selectedLens = cur.selectedLens ?: backMain
+                )
+            }
+            if (!hadLens && backMain != null && hasBoundOnce) {
+                rebindCallback?.invoke()
+            }
         }
         viewModelScope.launch {
             horizonMonitor.observeHorizon().collect { h ->
@@ -128,20 +155,48 @@ class CameraViewModel(
         }
         viewModelScope.launch {
             preferencesRepo.settingsFlow.collect { prefs ->
+                persistedResolutionIndex = prefs.selectedResolutionIndex
+                val firstLoad = !hasAppliedInitialPrefs
+                hasAppliedInitialPrefs = true
+                val prevState = _uiState.value
+                var shouldRebindOnInit = false
                 _uiState.update { state ->
+                    val restoredMode = if (firstLoad && prefs.preserveLastCameraMode) {
+                        runCatching { CaptureMode.valueOf(prefs.lastSavedCameraMode) }.getOrNull() ?: state.mode
+                    } else state.mode
+                    val resolvedFront = if (firstLoad && (restoredMode == CaptureMode.PRO_SELFIE || restoredMode == CaptureMode.MIRROR)) {
+                        true
+                    } else state.useFrontCamera
+                    val nextVideo = state.videoSettings.copy(
+                        quality = prefs.videoQuality,
+                        fps = prefs.videoFps,
+                        bitrateMbps = prefs.videoBitrateMbps,
+                        codec = prefs.videoCodec,
+                        stabilizationEnabled = prefs.videoStabilization,
+                        audioEnabled = prefs.videoAudioEnabled
+                    )
+                    if (hasBoundOnce) {
+                        shouldRebindOnInit = (firstLoad && (restoredMode != prevState.mode || resolvedFront != prevState.useFrontCamera)) ||
+                            prefs.aspectRatio != prevState.aspectRatio ||
+                            nextVideo.quality != prevState.videoSettings.quality ||
+                            nextVideo.fps != prevState.videoSettings.fps ||
+                            nextVideo.bitrateMbps != prevState.videoSettings.bitrateMbps ||
+                            nextVideo.codec != prevState.videoSettings.codec ||
+                            nextVideo.stabilizationEnabled != prevState.videoSettings.stabilizationEnabled
+                    }
                     state.copy(
+                        mode = restoredMode,
+                        useFrontCamera = resolvedFront,
+                        showProDrawer = if (firstLoad) (restoredMode == CaptureMode.PRO) else state.showProDrawer,
                         aspectRatio = prefs.aspectRatio,
                         gridOverlay = prefs.gridOverlay,
                         outputFormat = prefs.outputFormat,
-                        videoSettings = state.videoSettings.copy(
-                            quality = prefs.videoQuality,
-                            fps = prefs.videoFps,
-                            bitrateMbps = prefs.videoBitrateMbps,
-                            codec = prefs.videoCodec,
-                            stabilizationEnabled = prefs.videoStabilization,
-                            audioEnabled = prefs.videoAudioEnabled
-                        )
+                        proSettings = if (firstLoad) state.proSettings.copy(histogramEnabled = prefs.histogramDefaultVisible) else state.proSettings,
+                        videoSettings = nextVideo
                     )
+                }
+                if (shouldRebindOnInit) {
+                    rebindCallback?.invoke()
                 }
             }
         }
@@ -159,6 +214,7 @@ class CameraViewModel(
         onRebindNeeded: () -> Unit
     ) {
         rebindCallback = onRebindNeeded
+        hasBoundOnce = true
         val state = _uiState.value
         bindJob?.cancel()
         bindJob = viewModelScope.launch {
@@ -187,9 +243,12 @@ class CameraViewModel(
                     }
                 )
                 _uiState.update {
+                    val chosenRes = it.selectedResolution
+                        ?: caps.supportedJpegSizes.getOrNull(persistedResolutionIndex)
+                        ?: caps.supportedJpegSizes.firstOrNull()
                     it.copy(
                         capabilities = caps,
-                        selectedResolution = it.selectedResolution ?: caps.supportedJpegSizes.firstOrNull(),
+                        selectedResolution = chosenRes,
                         errorBanner = null
                     )
                 }
@@ -234,6 +293,8 @@ class CameraViewModel(
     fun selectMode(mode: CaptureMode) {
         val current = _uiState.value.mode
         if (current == mode) return
+        _uiState.value.multiExposureFirstBitmap?.let { if (!it.isRecycled) it.recycle() }
+        _uiState.value.panoramaStrips.forEach { if (!it.isRecycled) it.recycle() }
         val nextFront = if (mode == CaptureMode.PRO_SELFIE || mode == CaptureMode.MIRROR) true else _uiState.value.useFrontCamera
         val nextLens = if (nextFront != _uiState.value.useFrontCamera) {
             _uiState.value.availableLenses.firstOrNull { it.isFront == nextFront }
@@ -245,10 +306,17 @@ class CameraViewModel(
                 useFrontCamera = nextFront,
                 selectedLens = nextLens,
                 showProDrawer = (mode == CaptureMode.PRO),
+                showSceneDrawer = false,
+                showQuickFilters = false,
                 multiExposureFirstBitmap = null,
                 panoramaStrips = emptyList(),
                 statusBanner = mode.description
             )
+        }
+        viewModelScope.launch {
+            preferencesRepo.updateSettings { prefs ->
+                if (prefs.preserveLastCameraMode) prefs.copy(lastSavedCameraMode = mode.name) else prefs
+            }
         }
         rebindCallback?.invoke()
     }
@@ -257,7 +325,7 @@ class CameraViewModel(
         val order = FlashModeOption.entries
         val next = order[(order.indexOf(_uiState.value.flashMode) + 1) % order.size]
         _uiState.update { it.copy(flashMode = next) }
-        controller.updateFlashMode(next)
+        controller.updateFlashMode(next, isVideoMode = (_uiState.value.mode == CaptureMode.VIDEO))
     }
 
     fun setAspectRatio(ratio: AspectRatioOption) {
@@ -297,22 +365,71 @@ class CameraViewModel(
         controller.tapToFocus(previewView, x, y, lock)
         _uiState.update {
             it.copy(
-                focusPointNormalized = (x / viewW.coerceAtLeast(1f)) to (y / viewH.coerceAtLeast(1f)),
+                focusPointNormalized = (x / viewW.coerceAtLeast(1f)).coerceIn(0.05f, 0.95f) to
+                    (y / viewH.coerceAtLeast(1f)).coerceIn(0.05f, 0.95f),
                 focusLocked = lock,
                 proSettings = it.proSettings.copy(afLocked = lock, aeLocked = lock)
             )
         }
     }
 
+    fun clearFocusReticle() {
+        _uiState.update { it.copy(focusPointNormalized = null) }
+    }
+
+    fun adjustEvStep(delta: Int) {
+        val caps = _uiState.value.capabilities
+        val minEv = caps.evRange.lower
+        val maxEv = caps.evRange.upper
+        if (minEv >= maxEv) return
+        val nextEv = (_uiState.value.proSettings.evIndex + delta).coerceIn(minEv, maxEv)
+        updateProSettings { it.copy(evIndex = nextEv) }
+    }
+
     fun updateProSettings(transform: (ProManualSettings) -> ProManualSettings) {
-        val updated = transform(_uiState.value.proSettings)
+        val prev = _uiState.value.proSettings
+        val updated = transform(prev)
         _uiState.update { it.copy(proSettings = updated) }
-        controller.updateLiveProControls(_uiState.value.mode, updated, _uiState.value.capabilities, _uiState.value.videoSettings.stabilizationEnabled)
+        if (updated.focusMagnifyEnabled != prev.focusMagnifyEnabled) {
+            setZoom(if (updated.focusMagnifyEnabled) 2.0f else 1.0f, aiSuperRes = false)
+        }
+        controller.updateLiveProControls(
+            _uiState.value.mode,
+            updated,
+            _uiState.value.capabilities,
+            _uiState.value.videoSettings.stabilizationEnabled
+        )
+    }
+
+    fun resetProSettingsToAuto() {
+        val current = _uiState.value.proSettings
+        val wasMagnified = current.focusMagnifyEnabled
+        val clean = ProManualSettings(histogramEnabled = current.histogramEnabled)
+        _uiState.update { it.copy(proSettings = clean, focusLocked = false, statusBanner = "Controles PRO en Automático") }
+        if (wasMagnified) setZoom(1.0f, aiSuperRes = false)
+        controller.updateLiveProControls(
+            _uiState.value.mode,
+            clean,
+            _uiState.value.capabilities,
+            _uiState.value.videoSettings.stabilizationEnabled
+        )
     }
 
     fun updateVideoSettings(transform: (VideoSettingsState) -> VideoSettingsState, rebind: Boolean = false) {
         val updated = transform(_uiState.value.videoSettings)
         _uiState.update { it.copy(videoSettings = updated) }
+        viewModelScope.launch {
+            preferencesRepo.updateSettings { prefs ->
+                prefs.copy(
+                    videoQuality = updated.quality,
+                    videoFps = updated.fps,
+                    videoBitrateMbps = updated.bitrateMbps,
+                    videoCodec = updated.codec,
+                    videoStabilization = updated.stabilizationEnabled,
+                    videoAudioEnabled = updated.audioEnabled
+                )
+            }
+        }
         if (rebind) rebindCallback?.invoke()
     }
 
@@ -330,14 +447,60 @@ class CameraViewModel(
         _uiState.update { it.copy(activeFilter = filter, activeFilterIntensity = intensity) }
     }
 
-    fun toggleQuickFilters() = _uiState.update { it.copy(showQuickFilters = !it.showQuickFilters, showProDrawer = false) }
-    fun toggleProDrawer() = _uiState.update { it.copy(showProDrawer = !it.showProDrawer, showQuickFilters = false) }
+    fun toggleQuickFilters() = _uiState.update { it.copy(showQuickFilters = !it.showQuickFilters, showProDrawer = false, showSceneDrawer = false) }
+    fun toggleProDrawer() = _uiState.update { it.copy(showProDrawer = !it.showProDrawer, showQuickFilters = false, showSceneDrawer = false) }
+    fun toggleSceneDrawer() = _uiState.update { it.copy(showSceneDrawer = !it.showSceneDrawer, showQuickFilters = false, showProDrawer = false) }
     fun toggleGridMenu() = _uiState.update { it.copy(showGridAndToolsMenu = !it.showGridAndToolsMenu) }
+    fun clearStatusBanner() = _uiState.update { it.copy(statusBanner = null) }
     fun clearBanners() = _uiState.update { it.copy(statusBanner = null, errorBanner = null) }
 
+    fun stopActiveCaptureOrRecording() {
+        timerJob?.cancel()
+        timerJob = null
+        if (_uiState.value.countdownRemainingSec > 0) {
+            _uiState.update { it.copy(countdownRemainingSec = 0) }
+        }
+        if (_uiState.value.isRecordingVideo) {
+            if (_uiState.value.videoSettings.isTimeLapse) {
+                timeLapseJob?.cancel()
+                timeLapseJob = null
+                _uiState.update {
+                    it.copy(
+                        isRecordingVideo = false,
+                        captureProgressLabel = null,
+                        statusBanner = "Secuencia Time-Lapse finalizada y guardada"
+                    )
+                }
+            } else {
+                controller.stopVideoRecording()
+            }
+        }
+    }
+
     fun setOutputResolution(size: Size) {
-        _uiState.update { it.copy(selectedResolution = size) }
+        val mp = (size.width * size.height) / 1_000_000f
+        val label = if (mp >= 1f) String.format(java.util.Locale.US, "%.1f MP", mp) else "Compacta"
+        val idx = _uiState.value.capabilities.supportedJpegSizes.indexOfFirst {
+            it.width == size.width && it.height == size.height
+        }.coerceAtLeast(0)
+        persistedResolutionIndex = idx
+        _uiState.update {
+            it.copy(
+                selectedResolution = size,
+                statusBanner = "Resolución foto: ${size.width}×${size.height} ($label)"
+            )
+        }
+        viewModelScope.launch {
+            preferencesRepo.updateSettings { it.copy(selectedResolutionIndex = idx) }
+        }
         rebindCallback?.invoke()
+    }
+
+    fun setPhotoQualityPreset(preset: PhotoQualityPreset) {
+        viewModelScope.launch {
+            preferencesRepo.updateSettings { it.copy(jpegQuality = preset.jpegQuality) }
+        }
+        _uiState.update { it.copy(statusBanner = "Calidad JPEG: ${preset.label} (${preset.jpegQuality}%)") }
     }
 
     fun setOutputFormat(format: OutputImageFormat) {
@@ -350,14 +513,31 @@ class CameraViewModel(
         val ratio = runCatching { AspectRatioOption.valueOf(profile.aspectRatioName) }.getOrDefault(AspectRatioOption.RATIO_4_3)
         val fmt = runCatching { OutputImageFormat.valueOf(profile.outputFormatName) }.getOrDefault(OutputImageFormat.JPEG)
         val filter = profile.activeFilterId?.let { id -> FilterLibrary.builtInFilters.find { it.id == id } }
+        val restoredPro = runCatching {
+            if (profile.proSettingsJson.isNotBlank() && profile.proSettingsJson != "{}") {
+                proSettingsAdapter.fromJson(profile.proSettingsJson)
+            } else null
+        }.getOrNull()
+
         _uiState.update {
             it.copy(
                 mode = mode,
                 aspectRatio = ratio,
                 outputFormat = fmt,
                 activeFilter = filter,
+                proSettings = restoredPro ?: it.proSettings,
+                showProDrawer = (mode == CaptureMode.PRO),
                 statusBanner = "Perfil aplicado: ${profile.name}"
             )
+        }
+        viewModelScope.launch {
+            preferencesRepo.updateSettings {
+                it.copy(
+                    aspectRatio = ratio,
+                    outputFormat = fmt,
+                    hdrAuto = profile.hdrEnabled
+                )
+            }
         }
         rebindCallback?.invoke()
     }
@@ -365,7 +545,11 @@ class CameraViewModel(
     fun onShutterPressed(appSettings: LuminaAppSettings) {
         val state = _uiState.value
         if (state.mode == CaptureMode.VIDEO) {
-            toggleVideoRecording(appSettings)
+            if (state.videoSettings.isTimeLapse) {
+                toggleTimeLapseCapture(appSettings)
+            } else {
+                toggleVideoRecording(appSettings)
+            }
             return
         }
         if (state.isCapturing) return
@@ -386,18 +570,35 @@ class CameraViewModel(
         }
     }
 
+    fun handleVolumeKey(isVolumeUp: Boolean, appSettings: LuminaAppSettings): Boolean {
+        return when (appSettings.volumeButtonAction) {
+            VolumeButtonAction.SHUTTER -> {
+                onShutterPressed(appSettings)
+                true
+            }
+            VolumeButtonAction.ZOOM -> {
+                val step = if (isVolumeUp) 0.35f else -0.35f
+                setZoom(_uiState.value.zoomRatio + step)
+                true
+            }
+            VolumeButtonAction.SYSTEM -> false
+        }
+    }
+
     fun startBurstHold(appSettings: LuminaAppSettings) {
         if (_uiState.value.mode == CaptureMode.VIDEO || _uiState.value.isCapturing) return
+        val maxShots = appSettings.burstMaxShots.coerceIn(3, 30)
         burstJob?.cancel()
         burstJob = viewModelScope.launch {
             var count = 0
-            while (count < 8) {
+            while (count < maxShots) {
                 count++
-                _uiState.update { it.copy(isCapturing = true, captureProgressLabel = "Ráfaga $count/8") }
+                _uiState.update { it.copy(isCapturing = true, captureProgressLabel = "Ráfaga $count/$maxShots") }
                 try {
                     val bmp = controller.captureBitmap(appSettings.shutterSoundEnabled)
-                    saveProcessedBitmap(bmp, appSettings, "BURST_$count")
-                    bmp.recycle()
+                    finalizeAndSaveCapture(bmp, appSettings, "BURST_$count")
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (_: Exception) {
                     break
                 }
@@ -423,14 +624,21 @@ class CameraViewModel(
                     state.mode == CaptureMode.PRO && state.proSettings.bracketingEnabled -> {
                         val step = state.proSettings.bracketingStepEv
                         val evs = listOf(-step, 0, step)
-                        evs.forEachIndexed { idx, ev ->
-                            _uiState.update { it.copy(captureProgressLabel = "Bracketing ${idx + 1}/3") }
-                            val b = controller.captureBitmap(appSettings.shutterSoundEnabled, evOverride = ev)
-                            saveProcessedBitmap(b, appSettings, "BRK_${idx + 1}")
-                            b.recycle()
+                        try {
+                            evs.forEachIndexed { idx, ev ->
+                                _uiState.update { it.copy(captureProgressLabel = "Bracketing ${idx + 1}/3") }
+                                val b = controller.captureBitmap(appSettings.shutterSoundEnabled, evOverride = ev)
+                                finalizeAndSaveCapture(b, appSettings, "BRK_${idx + 1}")
+                            }
+                            _uiState.update { it.copy(statusBanner = "Bracketing 3 exposiciones guardado") }
+                        } finally {
+                            controller.updateLiveProControls(
+                                state.mode,
+                                state.proSettings,
+                                state.capabilities,
+                                state.videoSettings.stabilizationEnabled
+                            )
                         }
-                        controller.updateLiveProControls(state.mode, state.proSettings, state.capabilities, state.videoSettings.stabilizationEnabled)
-                        _uiState.update { it.copy(statusBanner = "Bracketing 3 exposiciones guardado") }
                     }
 
                     // Intervalometer
@@ -439,8 +647,7 @@ class CameraViewModel(
                         for (i in 1..shots) {
                             _uiState.update { it.copy(captureProgressLabel = "Intervalómetro $i/$shots") }
                             val b = controller.captureBitmap(appSettings.shutterSoundEnabled)
-                            saveProcessedBitmap(b, appSettings, "INT_$i")
-                            b.recycle()
+                            finalizeAndSaveCapture(b, appSettings, "INT_$i")
                             if (i < shots) delay(state.proSettings.intervalSeconds * 1000L)
                         }
                         _uiState.update { it.copy(statusBanner = "Secuencia de intervalómetro ($shots) guardada") }
@@ -457,9 +664,8 @@ class CameraViewModel(
                         _uiState.update { it.copy(captureProgressLabel = "Alineando y reduciendo ruido...") }
                         val stacked = ComputationalProcessor.stackNightFrames(frames, state.nightProfile)
                         frames.forEach { it.recycle() }
-                        saveProcessedBitmap(stacked, appSettings, "NIGHT")
-                        stacked.recycle()
-                        _uiState.update { it.copy(statusBanner = "Foto nocturna fusionada ($maxFrames fotogramas)") }
+                        val (_, savedSz, savedBytes) = finalizeAndSaveCapture(stacked, appSettings, "NIGHT")
+                        _uiState.update { it.copy(statusBanner = "Foto nocturna ${savedSz.width}×${savedSz.height} (${formatBytesLabel(savedBytes)})") }
                     }
 
                     // Multiple Exposure 2-shot blend
@@ -478,8 +684,7 @@ class CameraViewModel(
                             val blended = ComputationalProcessor.blendMultipleExposure(first, shot)
                             first.recycle()
                             shot.recycle()
-                            saveProcessedBitmap(blended, appSettings, "MULTI")
-                            blended.recycle()
+                            finalizeAndSaveCapture(blended, appSettings, "MULTI")
                             _uiState.update {
                                 it.copy(
                                     multiExposureFirstBitmap = null,
@@ -504,12 +709,16 @@ class CameraViewModel(
                             _uiState.update { it.copy(captureProgressLabel = "Uniendo panorámica...") }
                             val stitched = ComputationalProcessor.stitchHorizontalPanorama(currentStrips)
                             currentStrips.forEach { it.recycle() }
-                            saveProcessedBitmap(stitched, appSettings, "PANO")
-                            stitched.recycle()
+                            val (_, panoSize, panoBytes) = finalizeAndSaveCapture(
+                                sourceBitmap = stitched,
+                                appSettings = appSettings,
+                                prefix = "PANO",
+                                preserveAspectAndResolution = true
+                            )
                             _uiState.update {
                                 it.copy(
                                     panoramaStrips = emptyList(),
-                                    statusBanner = "Panorámica 3 tomas guardada"
+                                    statusBanner = "Panorámica ${panoSize.width}×${panoSize.height} (${formatBytesLabel(panoBytes)}) guardada"
                                 )
                             }
                         }
@@ -526,8 +735,7 @@ class CameraViewModel(
                         }
                         val merged = ComputationalProcessor.stackNightFrames(frames, NightProfile.TRIPOD_NIGHT)
                         frames.forEach { it.recycle() }
-                        saveProcessedBitmap(merged, appSettings, "LONG")
-                        merged.recycle()
+                        finalizeAndSaveCapture(merged, appSettings, "LONG")
                         _uiState.update { it.copy(statusBanner = "Larga exposición guardada") }
                     }
 
@@ -535,7 +743,7 @@ class CameraViewModel(
                     else -> {
                         val rawBmp = controller.captureBitmap(appSettings.shutterSoundEnabled)
                         _uiState.update { it.copy(captureProgressLabel = "Procesando imagen...") }
-                        var processed = ComputationalProcessor.processCapturedBitmap(
+                        val processed = ComputationalProcessor.processCapturedBitmap(
                             source = rawBmp,
                             mode = state.mode,
                             sharpnessBoost = appSettings.captureSharpnessBoost,
@@ -543,28 +751,20 @@ class CameraViewModel(
                             bokehStrength = state.portraitBokehStrength,
                             faceLightStrength = state.portraitFaceLight,
                             skinSmoothStrength = state.portraitSkinSmooth,
-                            watermarkText = if (appSettings.watermarkEnabled) appSettings.watermarkText else null,
+                            watermarkText = buildWatermarkLabel(appSettings),
                             dateStamp = appSettings.dateStampEnabled
                         )
                         rawBmp.recycle()
 
-                        // Apply live quick filter non-destructively while keeping original
-                        val originalUri = StorageManager.saveBitmapNonDestructiveOriginal(appContext, processed)
-                        if (state.activeFilter != null) {
-                            val filtered = com.example.editor.PhotoEditorEngine.renderEditedBitmap(
-                                source = processed,
-                                adjustments = com.example.domain.model.EditorAdjustments(
-                                    activeFilterId = state.activeFilter.id,
-                                    activeFilterIntensity = state.activeFilterIntensity
-                                ),
-                                availableFilters = FilterLibrary.builtInFilters
-                            )
-                            processed.recycle()
-                            processed = filtered
+                        val savedMeta = finalizeAndSaveCapture(processed, appSettings, "LUM")
+                        val (effFmt, savedSize, savedBytes) = savedMeta
+                        val sizeText = formatBytesLabel(savedBytes)
+                        val msg = if (state.outputFormat == OutputImageFormat.DNG || state.outputFormat == OutputImageFormat.RAW_PLUS_JPEG) {
+                            "Maestro ${savedSize.width}×${savedSize.height} (${effFmt.label} · $sizeText)"
+                        } else {
+                            "Foto ${savedSize.width}×${savedSize.height} (${effFmt.label} · $sizeText)"
                         }
-                        saveProcessedBitmap(processed, appSettings, "LUM", originalUri)
-                        processed.recycle()
-                        _uiState.update { it.copy(statusBanner = "Foto guardada (${state.outputFormat.label})") }
+                        _uiState.update { it.copy(statusBanner = msg) }
                     }
                 }
             } catch (e: Exception) {
@@ -576,43 +776,184 @@ class CameraViewModel(
         }
     }
 
+    private fun buildWatermarkLabel(appSettings: LuminaAppSettings): String? {
+        if (!appSettings.watermarkEnabled) return null
+        val base = appSettings.watermarkText.ifBlank { "LUMINA PRO" }
+        if (!appSettings.telemetryWatermark) return base
+        val state = _uiState.value
+        val lens = state.selectedLens
+        val focal = lens?.let { "${it.focalLengthMm.toInt()}mm f/${it.aperture}" } ?: "26mm"
+        val iso = if (!state.proSettings.autoIso) state.proSettings.iso else state.telemetry.recommendedIso
+        return "$base • $focal • ISO $iso"
+    }
+
+    private suspend fun finalizeAndSaveCapture(
+        sourceBitmap: Bitmap,
+        appSettings: LuminaAppSettings,
+        prefix: String,
+        preserveAspectAndResolution: Boolean = false
+    ): Triple<OutputImageFormat, Size, Long> {
+        val state = _uiState.value
+        var working = sourceBitmap
+
+        if (appSettings.aiAutoEnhanceOnCapture) {
+            val enhanced = LocalAiImageEngines.applyLocalAutoEnhance(
+                source = working,
+                presetMultiplier = 0.85f,
+                intensity = 0.65f
+            )
+            if (enhanced !== working && !working.isRecycled) working.recycle()
+            working = enhanced
+        }
+
+        if (!preserveAspectAndResolution) {
+            val shaped = enforceResolutionAndAspect(working, state.selectedResolution, state.aspectRatio)
+            if (shaped !== working && !working.isRecycled) working.recycle()
+            working = shaped
+        }
+
+        val originalUri = StorageManager.saveBitmapNonDestructiveOriginal(appContext, working)
+        if (state.activeFilter != null) {
+            val filtered = com.example.editor.PhotoEditorEngine.renderEditedBitmap(
+                source = working,
+                adjustments = com.example.domain.model.EditorAdjustments(
+                    activeFilterId = state.activeFilter.id,
+                    activeFilterIntensity = state.activeFilterIntensity
+                ),
+                availableFilters = FilterLibrary.builtInFilters
+            )
+            if (!working.isRecycled) working.recycle()
+            working = filtered
+        }
+
+        val savedMeta = saveProcessedBitmap(
+            bitmap = working,
+            appSettings = appSettings,
+            prefix = prefix,
+            originalUriOverride = originalUri,
+            skipShaping = true
+        )
+        if (!working.isRecycled) working.recycle()
+        return savedMeta
+    }
+
     private suspend fun saveProcessedBitmap(
         bitmap: Bitmap,
         appSettings: LuminaAppSettings,
         prefix: String,
-        originalUriOverride: Uri? = null
-    ) {
-        val maxDim = _uiState.value.deviceProfile?.recommendedExportMaxDim ?: 4096
-        val bounded = MemoryOptimizer.scaleToMaxDimension(bitmap.copy(Bitmap.Config.ARGB_8888, false), maxDim)
-        val result = StorageManager.saveBitmapToGalleryAndLocal(
+        originalUriOverride: Uri? = null,
+        albumOverride: String? = null,
+        skipShaping: Boolean = false
+    ): Triple<OutputImageFormat, Size, Long> {
+        val state = _uiState.value
+        val deviceMaxDim = state.deviceProfile?.recommendedExportMaxDim ?: 4096
+        val shaped = if (skipShaping) bitmap else enforceResolutionAndAspect(bitmap, state.selectedResolution, state.aspectRatio)
+        val bounded = MemoryOptimizer.scaleToMaxDimension(shaped, deviceMaxDim)
+        if (shaped !== bitmap && shaped !== bounded && !shaped.isRecycled) shaped.recycle()
+
+        val exifMeta = ExifWriteMetadata(
+            iso = if (!state.proSettings.autoIso) state.proSettings.iso else state.telemetry.recommendedIso,
+            exposureTimeNs = if (!state.proSettings.autoShutter) state.proSettings.shutterTimeNs else null,
+            aperture = state.proSettings.selectedAperture ?: state.selectedLens?.aperture,
+            focalLengthMm = state.selectedLens?.focalLengthMm,
+            whiteBalanceManual = state.proSettings.whiteBalancePreset != WhiteBalancePreset.AUTO,
+            flashFired = state.flashMode == FlashModeOption.ON || state.flashMode == FlashModeOption.TORCH
+        )
+        val targetAlbum = albumOverride ?: appSettings.photoFolderName
+        val result = StorageManager.saveBitmapWithMetadata(
             context = appContext,
             bitmap = bounded,
-            format = _uiState.value.outputFormat,
+            format = state.outputFormat,
             quality = appSettings.jpegQuality,
-            folderName = appSettings.photoFolderName,
-            filePrefix = prefix
+            folderName = targetAlbum,
+            filePrefix = prefix,
+            exifMetadata = exifMeta
         )
         val w = bounded.width
         val h = bounded.height
-        if (bounded !== bitmap) bounded.recycle()
+        if (bounded !== bitmap && !bounded.isRecycled) bounded.recycle()
 
-        result.onSuccess { (uri, bytes) ->
+        var savedFmt = StorageManager.resolveEffectiveFormat(state.outputFormat)
+        var savedBytes = 0L
+        result.onSuccess { saved ->
+            savedFmt = saved.effectiveFormat
+            savedBytes = saved.sizeBytes
             mediaRepo.recordCapturedMedia(
-                uri = uri,
-                originalUri = originalUriOverride ?: uri,
-                displayName = uri.lastPathSegment ?: "${prefix}_${System.currentTimeMillis()}",
-                mimeType = _uiState.value.outputFormat.mimeType,
+                uri = saved.uri,
+                originalUri = originalUriOverride ?: saved.losslessMasterUri ?: saved.uri,
+                displayName = saved.uri.lastPathSegment ?: "${prefix}_${System.currentTimeMillis()}",
+                mimeType = saved.effectiveFormat.mimeType,
                 isVideo = false,
-                isRaw = _uiState.value.outputFormat == OutputImageFormat.DNG || _uiState.value.outputFormat == OutputImageFormat.RAW_PLUS_JPEG,
-                albumName = appSettings.photoFolderName,
-                captureMode = _uiState.value.mode.shortLabel,
-                sizeBytes = bytes,
+                isRaw = false,
+                isAiEnhanced = appSettings.aiAutoEnhanceOnCapture,
+                albumName = targetAlbum,
+                captureMode = state.mode.shortLabel,
+                sizeBytes = saved.sizeBytes,
                 width = w,
                 height = h
             )
-            _uiState.update { it.copy(lastCapturedUri = uri) }
+            _uiState.update { it.copy(lastCapturedUri = saved.uri, lastCapturedIsVideo = false) }
         }.onFailure { err ->
             _uiState.update { it.copy(errorBanner = err.localizedMessage ?: "No se pudo guardar la foto") }
+        }
+        return Triple(savedFmt, Size(w, h), savedBytes)
+    }
+
+    private fun toggleTimeLapseCapture(appSettings: LuminaAppSettings) {
+        if (_uiState.value.isRecordingVideo) {
+            timeLapseJob?.cancel()
+            timeLapseJob = null
+            _uiState.update {
+                it.copy(
+                    isRecordingVideo = false,
+                    captureProgressLabel = null,
+                    statusBanner = "Secuencia Time-Lapse finalizada y guardada"
+                )
+            }
+            refreshSystemStats()
+            return
+        }
+
+        val intervalMs = (_uiState.value.videoSettings.timeLapseIntervalSec.coerceIn(1, 30) * 1000L)
+        timeLapseJob = viewModelScope.launch {
+            var frameCount = 0
+            val startMs = System.currentTimeMillis()
+            _uiState.update {
+                it.copy(
+                    isRecordingVideo = true,
+                    isVideoPaused = false,
+                    recordingDurationMs = 0L,
+                    statusBanner = "Time-Lapse activo (cada ${_uiState.value.videoSettings.timeLapseIntervalSec}s)"
+                )
+            }
+            try {
+                while (isActive && frameCount < 120) {
+                    frameCount++
+                    _uiState.update {
+                        it.copy(
+                            recordingDurationMs = System.currentTimeMillis() - startMs,
+                            captureProgressLabel = "Time-Lapse · Frame $frameCount"
+                        )
+                    }
+                    val bmp = controller.captureBitmap(frameCount == 1 && appSettings.shutterSoundEnabled)
+                    saveProcessedBitmap(bmp, appSettings, "TL_$frameCount", albumOverride = appSettings.videoFolderName)
+                    if (!bmp.isRecycled) bmp.recycle()
+                    delay(intervalMs)
+                }
+            } catch (_: CancellationException) {
+                // Stopped cleanly by user
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorBanner = e.localizedMessage ?: "Error en Time-Lapse") }
+            } finally {
+                _uiState.update {
+                    it.copy(
+                        isRecordingVideo = false,
+                        isVideoPaused = false,
+                        captureProgressLabel = null
+                    )
+                }
+                refreshSystemStats()
+            }
         }
     }
 
@@ -622,6 +963,7 @@ class CameraViewModel(
             controller.stopVideoRecording()
             return
         }
+        val maxClipMs = appSettings.videoMaxClipSeconds.takeIf { it > 0 }?.let { it * 1000L }
         controller.startVideoRecording(
             audioEnabled = state.videoSettings.audioEnabled,
             folderName = appSettings.videoFolderName,
@@ -630,27 +972,59 @@ class CameraViewModel(
             },
             onDurationTick = { ms, amp ->
                 _uiState.update { it.copy(recordingDurationMs = ms, audioAmplitude = amp) }
+                if (maxClipMs != null && ms >= maxClipMs) {
+                    controller.stopVideoRecording()
+                }
             },
             onFinalized = { _, file, err ->
                 _uiState.update { it.copy(isRecordingVideo = false, isVideoPaused = false) }
                 if (err != null) {
+                    runCatching { file?.delete() }
                     _uiState.update { it.copy(errorBanner = err) }
                 } else if (file != null && file.exists()) {
                     viewModelScope.launch {
-                        val exportedUri = StorageManager.copyFileToMediaStore(
+                        val (realW, realH, realDurMs) = controller.extractVideoFileMetadata(file)
+                        val recordedDurMs = realDurMs.takeIf { it > 0L } ?: state.recordingDurationMs
+                        val fileSize = file.length()
+                        val displayName = file.name
+                        val mediaStoreUri = StorageManager.copyFileToMediaStore(
                             appContext, file, "video/mp4", appSettings.videoFolderName
-                        ) ?: Uri.fromFile(file)
+                        )
+                        val exportedUri = if (mediaStoreUri != null) {
+                            runCatching { file.delete() }
+                            mediaStoreUri
+                        } else {
+                            // Move fallback clip out of lumina_tmp so cache clear doesn't wipe saved video
+                            val permanentFile = java.io.File(StorageManager.getAppMediaDirectory(appContext), file.name)
+                            val moved = runCatching {
+                                if (!file.renameTo(permanentFile)) {
+                                    file.copyTo(permanentFile, overwrite = true)
+                                    file.delete()
+                                }
+                                permanentFile
+                            }.getOrDefault(file)
+                            Uri.fromFile(moved)
+                        }
                         mediaRepo.recordCapturedMedia(
                             uri = exportedUri,
-                            displayName = file.name,
+                            displayName = displayName,
                             mimeType = "video/mp4",
                             isVideo = true,
                             albumName = appSettings.videoFolderName,
                             captureMode = if (state.videoSettings.isSlowMotion) "SLOWMO" else "VIDEO",
-                            sizeBytes = file.length(),
-                            durationMs = state.recordingDurationMs
+                            sizeBytes = fileSize,
+                            durationMs = recordedDurMs,
+                            width = realW,
+                            height = realH
                         )
-                        _uiState.update { it.copy(lastCapturedUri = exportedUri, statusBanner = "Vídeo guardado en galería") }
+                        val resTag = if (realW > 0 && realH > 0) "${realW}×${realH}" else state.videoSettings.quality.label
+                        _uiState.update {
+                            it.copy(
+                                lastCapturedUri = exportedUri,
+                                lastCapturedIsVideo = true,
+                                statusBanner = "Vídeo $resTag guardado (${formatBytesLabel(fileSize)})"
+                            )
+                        }
                         refreshSystemStats()
                     }
                 }
@@ -670,8 +1044,56 @@ class CameraViewModel(
 
     override fun onCleared() {
         super.onCleared()
-        _uiState.value.multiExposureFirstBitmap?.recycle()
-        _uiState.value.panoramaStrips.forEach { it.recycle() }
+        timeLapseJob?.cancel()
+        _uiState.value.multiExposureFirstBitmap?.let { if (!it.isRecycled) it.recycle() }
+        _uiState.value.panoramaStrips.forEach { if (!it.isRecycled) it.recycle() }
         controller.release()
+    }
+
+    companion object {
+        fun enforceResolutionAndAspect(
+            bitmap: Bitmap,
+            selectedResolution: Size?,
+            aspectRatio: AspectRatioOption
+        ): Bitmap {
+            var current = bitmap
+            if (aspectRatio != AspectRatioOption.FULL && aspectRatio.ratio > 0f) {
+                val targetRatio = if (current.width >= current.height) aspectRatio.ratio else (1f / aspectRatio.ratio)
+                val curRatio = current.width.toFloat() / current.height.toFloat().coerceAtLeast(1f)
+                if (abs(curRatio - targetRatio) > 0.025f) {
+                    val cropW: Int
+                    val cropH: Int
+                    if (curRatio > targetRatio) {
+                        cropH = current.height
+                        cropW = (cropH * targetRatio).toInt().coerceIn(1, current.width)
+                    } else {
+                        cropW = current.width
+                        cropH = (cropW / targetRatio).toInt().coerceIn(1, current.height)
+                    }
+                    val left = ((current.width - cropW) / 2).coerceAtLeast(0)
+                    val top = ((current.height - cropH) / 2).coerceAtLeast(0)
+                    current = Bitmap.createBitmap(current, left, top, cropW, cropH)
+                }
+            }
+            if (selectedResolution != null) {
+                val maxEdge = maxOf(selectedResolution.width, selectedResolution.height).coerceAtLeast(320)
+                if (maxOf(current.width, current.height) > maxEdge) {
+                    val scaled = MemoryOptimizer.scaleToMaxDimension(current, maxEdge)
+                    if (scaled !== current && current !== bitmap && !current.isRecycled) {
+                        current.recycle()
+                    }
+                    current = scaled
+                }
+            }
+            return current
+        }
+
+        private fun formatBytesLabel(bytes: Long): String {
+            return when {
+                bytes >= 1024L * 1024L -> String.format(java.util.Locale.US, "%.1f MB", bytes / (1024f * 1024f))
+                bytes >= 1024L -> "${bytes / 1024L} KB"
+                else -> "$bytes B"
+            }
+        }
     }
 }

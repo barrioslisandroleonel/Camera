@@ -2,9 +2,13 @@ package com.example.core
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import androidx.exifinterface.media.ExifInterface
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 data class PhotoExifInfo(
     val width: Int = 0,
@@ -19,7 +23,18 @@ data class PhotoExifInfo(
     val flashUsed: String? = null
 )
 
+data class ExifWriteMetadata(
+    val iso: Int? = null,
+    val exposureTimeNs: Long? = null,
+    val aperture: Float? = null,
+    val focalLengthMm: Float? = null,
+    val whiteBalanceManual: Boolean = false,
+    val flashFired: Boolean? = null
+)
+
 object ExifMetadataHelper {
+
+    private val exifDateFormat = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US)
 
     suspend fun readExif(context: Context, uri: Uri): PhotoExifInfo = withContext(Dispatchers.IO) {
         try {
@@ -32,15 +47,15 @@ object ExifMetadataHelper {
                 val exposureTime = exif.getAttributeDouble(ExifInterface.TAG_EXPOSURE_TIME, -1.0)
                 val shutter = if (exposureTime > 0) {
                     if (exposureTime >= 1.0) {
-                        String.format("%.1fs", exposureTime)
+                        String.format(Locale.US, "%.1fs", exposureTime)
                     } else {
                         "1/${(1.0 / exposureTime).toInt().coerceAtLeast(1)}s"
                     }
                 } else null
                 val apertureVal = exif.getAttributeDouble(ExifInterface.TAG_F_NUMBER, -1.0)
-                val aperture = if (apertureVal > 0) String.format("f/%.1f", apertureVal) else null
+                val aperture = if (apertureVal > 0) String.format(Locale.US, "f/%.1f", apertureVal) else null
                 val focalVal = exif.getAttributeDouble(ExifInterface.TAG_FOCAL_LENGTH, -1.0)
-                val focal = if (focalVal > 0) String.format("%.1f mm", focalVal) else null
+                val focal = if (focalVal > 0) String.format(Locale.US, "%.1f mm", focalVal) else null
                 val date = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
                     ?: exif.getAttribute(ExifInterface.TAG_DATETIME)
                 val wbInt = exif.getAttributeInt(ExifInterface.TAG_WHITE_BALANCE, -1)
@@ -78,17 +93,39 @@ object ExifMetadataHelper {
         iso: Int?,
         exposureTimeNs: Long?,
         aperture: Float?,
-        focalLengthMm: Float?
+        focalLengthMm: Float?,
+        whiteBalanceManual: Boolean = false,
+        flashFired: Boolean? = null
     ) = withContext(Dispatchers.IO) {
         try {
             val exif = ExifInterface(filePath)
-            iso?.let { exif.setAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, it.toString()) }
-            exposureTimeNs?.let { ns ->
-                val sec = ns / 1_000_000_000.0
-                exif.setAttribute(ExifInterface.TAG_EXPOSURE_TIME, sec.toString())
+            val nowFormatted = exifDateFormat.format(Date())
+            exif.setAttribute(ExifInterface.TAG_DATETIME, nowFormatted)
+            exif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, nowFormatted)
+            iso?.takeIf { it > 0 }?.let {
+                exif.setAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, it.toString())
             }
-            aperture?.let { exif.setAttribute(ExifInterface.TAG_F_NUMBER, it.toString()) }
-            focalLengthMm?.let { exif.setAttribute(ExifInterface.TAG_FOCAL_LENGTH, it.toString()) }
+            exposureTimeNs?.takeIf { it > 0L }?.let { ns ->
+                val sec = ns / 1_000_000_000.0
+                exif.setAttribute(ExifInterface.TAG_EXPOSURE_TIME, String.format(Locale.US, "%.6f", sec))
+            }
+            aperture?.takeIf { it > 0f }?.let {
+                exif.setAttribute(ExifInterface.TAG_F_NUMBER, String.format(Locale.US, "%.2f", it))
+            }
+            focalLengthMm?.takeIf { it > 0f }?.let {
+                val scaled = (it * 100f).toInt().coerceAtLeast(1)
+                exif.setAttribute(ExifInterface.TAG_FOCAL_LENGTH, "$scaled/100")
+            }
+            exif.setAttribute(
+                ExifInterface.TAG_WHITE_BALANCE,
+                if (whiteBalanceManual) ExifInterface.WHITE_BALANCE_MANUAL.toString()
+                else ExifInterface.WHITE_BALANCE_AUTO.toString()
+            )
+            flashFired?.let { fired ->
+                exif.setAttribute(ExifInterface.TAG_FLASH, if (fired) "1" else "0")
+            }
+            exif.setAttribute(ExifInterface.TAG_MAKE, Build.MANUFACTURER)
+            exif.setAttribute(ExifInterface.TAG_MODEL, Build.MODEL)
             exif.setAttribute(ExifInterface.TAG_SOFTWARE, "Lumina AI Camera Pro")
             exif.saveAttributes()
         } catch (_: Exception) {

@@ -1,6 +1,5 @@
 package com.example.image_processing
 
-import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -28,6 +27,14 @@ import kotlin.math.sqrt
 
 object ComputationalProcessor {
 
+    private inline fun advanceStage(current: Bitmap, root: Bitmap, transform: (Bitmap) -> Bitmap): Bitmap {
+        val next = transform(current)
+        if (next !== current && current !== root && !current.isRecycled) {
+            current.recycle()
+        }
+        return next
+    }
+
     suspend fun processCapturedBitmap(
         source: Bitmap,
         mode: CaptureMode,
@@ -43,50 +50,80 @@ object ComputationalProcessor {
 
         when (mode) {
             CaptureMode.HDR -> {
-                working = applyLocalToneMapping(working, shadowLift = 0.28f, highlightCompress = 0.26f, localContrast = 0.16f)
+                working = advanceStage(working, source) {
+                    applyLocalToneMapping(it, shadowLift = 0.28f, highlightCompress = 0.26f, localContrast = 0.16f)
+                }
             }
             CaptureMode.LANDSCAPE -> {
-                working = applyColorMatrix(working, saturation = 1.15f, contrast = 1.08f, warmth = 0.04f)
-                working = applyUnsharpMask(working, amount = 0.28f)
+                working = advanceStage(working, source) {
+                    applyColorMatrix(it, saturation = 1.15f, contrast = 1.08f, warmth = 0.04f)
+                }
+                working = advanceStage(working, source) {
+                    applyUnsharpMask(it, amount = 0.28f)
+                }
             }
             CaptureMode.FOOD -> {
-                working = applyColorMatrix(working, saturation = 1.22f, contrast = 1.06f, warmth = 0.14f)
-                working = applyUnsharpMask(working, amount = 0.22f)
+                working = advanceStage(working, source) {
+                    applyColorMatrix(it, saturation = 1.22f, contrast = 1.06f, warmth = 0.14f)
+                }
+                working = advanceStage(working, source) {
+                    applyUnsharpMask(it, amount = 0.22f)
+                }
             }
             CaptureMode.DOCUMENT -> {
-                working = applyColorMatrix(working, saturation = 0.15f, contrast = 1.38f, warmth = 0f)
-                working = applyUnsharpMask(working, amount = 0.45f)
+                working = advanceStage(working, source) {
+                    applyColorMatrix(it, saturation = 0.15f, contrast = 1.38f, warmth = 0f)
+                }
+                working = advanceStage(working, source) {
+                    applyUnsharpMask(it, amount = 0.45f)
+                }
             }
             CaptureMode.PRODUCT -> {
-                working = applyLocalToneMapping(working, shadowLift = 0.15f, highlightCompress = 0.12f, localContrast = 0.12f)
-                working = applyUnsharpMask(working, amount = 0.30f)
+                working = advanceStage(working, source) {
+                    applyLocalToneMapping(it, shadowLift = 0.15f, highlightCompress = 0.12f, localContrast = 0.12f)
+                }
+                working = advanceStage(working, source) {
+                    applyUnsharpMask(it, amount = 0.30f)
+                }
             }
             CaptureMode.MONOCHROME -> {
-                working = applyColorMatrix(working, saturation = 0f, contrast = 1.24f, warmth = 0f)
+                working = advanceStage(working, source) {
+                    applyColorMatrix(it, saturation = 0f, contrast = 1.24f, warmth = 0f)
+                }
             }
             CaptureMode.PORTRAIT, CaptureMode.PRO_SELFIE -> {
-                working = applyPortraitComputational(
-                    working,
-                    bokehStrength = bokehStrength,
-                    faceLight = faceLightStrength,
-                    skinSmooth = skinSmoothStrength
-                )
+                working = advanceStage(working, source) {
+                    applyPortraitComputational(
+                        it,
+                        bokehStrength = bokehStrength,
+                        faceLight = faceLightStrength,
+                        skinSmooth = skinSmoothStrength
+                    )
+                }
             }
             CaptureMode.NIGHT, CaptureMode.NIGHT_TRIPOD -> {
-                working = applyNightComputational(working, NightProfile.AUTO_NIGHT)
+                working = advanceStage(working, source) {
+                    applyNightComputational(it, NightProfile.AUTO_NIGHT)
+                }
             }
             else -> {
                 if (denoiseEnabled) {
-                    working = applyFastChromaDenoise(working, strength = 0.25f)
+                    working = advanceStage(working, source) {
+                        applyFastChromaDenoise(it, strength = 0.25f)
+                    }
                 }
                 if (sharpnessBoost > 0.05f) {
-                    working = applyUnsharpMask(working, amount = sharpnessBoost)
+                    working = advanceStage(working, source) {
+                        applyUnsharpMask(it, amount = sharpnessBoost)
+                    }
                 }
             }
         }
 
         if (!watermarkText.isNullOrBlank() || dateStamp) {
-            working = burnWatermarkAndDate(working, watermarkText, dateStamp)
+            working = advanceStage(working, source) {
+                burnWatermarkAndDate(it, watermarkText, dateStamp)
+            }
         }
         working
     }
@@ -117,7 +154,7 @@ object ComputationalProcessor {
                 gAcc[i] += (p shr 8) and 0xFF
                 bAcc[i] += p and 0xFF
             }
-            if (scaled !== frame) scaled.recycle()
+            if (scaled !== frame && !scaled.isRecycled) scaled.recycle()
         }
 
         val outPixels = IntArray(w * h)
@@ -128,13 +165,11 @@ object ComputationalProcessor {
             var b = (bAcc[i].toFloat() / count) / 255f
 
             val luma = 0.299f * r + 0.587f * g + 0.114f * b
-            // Shadow lift without blowing highlights
             val liftFactor = 1f + (shadowBoost - 1f) * (1f - luma).pow(2)
             r = (r * liftFactor).coerceIn(0f, 1f)
             g = (g * liftFactor).coerceIn(0f, 1f)
             b = (b * liftFactor).coerceIn(0f, 1f)
 
-            // Highlight compression
             if (luma > 0.78f) {
                 val comp = 0.78f + (luma - 0.78f) * 0.45f
                 val ratio = comp / max(luma, 0.001f)
@@ -148,7 +183,9 @@ object ComputationalProcessor {
 
         val stacked = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         stacked.setPixels(outPixels, 0, w, 0, 0, w, h)
-        applyUnsharpMask(stacked, 0.22f)
+        val sharpened = applyUnsharpMask(stacked, 0.22f)
+        if (sharpened !== stacked && !stacked.isRecycled) stacked.recycle()
+        sharpened
     }
 
     suspend fun blendMultipleExposure(first: Bitmap, second: Bitmap): Bitmap = withContext(Dispatchers.Default) {
@@ -162,7 +199,7 @@ object ComputationalProcessor {
             xfermode = PorterDuffXfermode(PorterDuff.Mode.SCREEN)
         }
         canvas.drawBitmap(s2, 0f, 0f, paint)
-        if (s2 !== second) s2.recycle()
+        if (s2 !== second && !s2.isRecycled) s2.recycle()
         out
     }
 
@@ -192,7 +229,7 @@ object ComputationalProcessor {
                 canvas.drawBitmap(scaled, xOffset, 0f, paint)
             }
             xOffset += scaled.width * (1f - overlapFraction)
-            if (scaled !== bmp) scaled.recycle()
+            if (scaled !== bmp && !scaled.isRecycled) scaled.recycle()
         }
         result
     }
@@ -205,7 +242,10 @@ object ComputationalProcessor {
             highlightCompress = 0.30f,
             localContrast = 0.14f
         )
-        return applyUnsharpMask(toneMapped, 0.20f)
+        if (denoised !== source && denoised !== toneMapped && !denoised.isRecycled) denoised.recycle()
+        val sharpened = applyUnsharpMask(toneMapped, 0.20f)
+        if (toneMapped !== sharpened && toneMapped !== source && !toneMapped.isRecycled) toneMapped.recycle()
+        return sharpened
     }
 
     fun applyPortraitComputational(
@@ -220,7 +260,7 @@ object ComputationalProcessor {
         val rgb565 = source.copy(Bitmap.Config.RGB_565, false)
         val faces = arrayOfNulls<FaceDetector.Face>(3)
         val detectedCount = FaceDetector(w, h, 3).findFaces(rgb565, faces)
-        rgb565.recycle()
+        if (!rgb565.isRecycled) rgb565.recycle()
 
         var focusX = w * 0.5f
         var focusY = h * 0.42f
@@ -234,16 +274,21 @@ object ComputationalProcessor {
             focusRadius = (faces[0]!!.eyesDistance() * 3.1f).coerceIn(min(w, h) * 0.18f, min(w, h) * 0.48f)
         }
 
-        val blurredBg = if (bokehStrength > 0.05f) {
+        val out = if (bokehStrength > 0.05f) {
             fastDownsampleBlur(source, (bokehStrength * 22f).roundToInt().coerceIn(2, 24))
         } else {
             source.copy(Bitmap.Config.ARGB_8888, true)
         }
 
-        val out = blurredBg.copy(Bitmap.Config.ARGB_8888, true)
         val fg = if (skinSmooth > 0.05f || faceLight > 0.05f) {
             val brightened = applyColorMatrix(source, saturation = 1.04f, contrast = 1.03f, warmth = 0.03f, brightness = faceLight * 0.12f)
-            if (skinSmooth > 0.1f) applyFastChromaDenoise(brightened, skinSmooth * 0.45f) else brightened
+            if (skinSmooth > 0.1f) {
+                val smoothed = applyFastChromaDenoise(brightened, skinSmooth * 0.45f)
+                if (smoothed !== brightened && !brightened.isRecycled) brightened.recycle()
+                smoothed
+            } else {
+                brightened
+            }
         } else {
             source
         }
@@ -281,8 +326,7 @@ object ComputationalProcessor {
             }
         }
         out.setPixels(bgPixels, 0, w, 0, 0, w, h)
-        if (blurredBg !== out) blurredBg.recycle()
-        if (fg !== source) fg.recycle()
+        if (fg !== source && !fg.isRecycled) fg.recycle()
         return out
     }
 
@@ -304,21 +348,18 @@ object ComputationalProcessor {
             var b = (p and 0xFF) / 255f
             val luma = 0.299f * r + 0.587f * g + 0.114f * b
 
-            // Shadow recovery
             if (luma < 0.45f && shadowLift != 0f) {
                 val boost = 1f + shadowLift * ((0.45f - luma) / 0.45f)
                 r *= boost
                 g *= boost
                 b *= boost
             }
-            // Highlight roll-off
             if (luma > 0.65f && highlightCompress != 0f) {
                 val comp = 1f - highlightCompress * ((luma - 0.65f) / 0.35f) * 0.45f
                 r *= comp
                 g *= comp
                 b *= comp
             }
-            // S-curve local contrast
             if (localContrast != 0f) {
                 r = (r + localContrast * (r - 0.5f) * (1f - abs(r - 0.5f) * 2f)).coerceIn(0f, 1f)
                 g = (g + localContrast * (g - 0.5f) * (1f - abs(g - 0.5f) * 2f)).coerceIn(0f, 1f)
@@ -389,7 +430,6 @@ object ComputationalProcessor {
             val br = (bp shr 16) and 0xFF
             val bg = (bp shr 8) and 0xFF
             val bb = bp and 0xFF
-            // Edge-preserving threshold: preserve sharp details, smooth flat noise
             val diff = abs(sr - br) + abs(sg - bg) + abs(sb - bb)
             val weight = if (diff < 45) alpha else alpha * 0.2f
             val r = (sr * (1f - weight) + br * weight).roundToInt().coerceIn(0, 255)
@@ -408,7 +448,7 @@ object ComputationalProcessor {
         val smallH = (source.height / factor).coerceAtLeast(8)
         val small = Bitmap.createScaledBitmap(source, smallW, smallH, true)
         val blurred = Bitmap.createScaledBitmap(small, source.width, source.height, true)
-        small.recycle()
+        if (blurred !== small && !small.isRecycled) small.recycle()
         return blurred
     }
 

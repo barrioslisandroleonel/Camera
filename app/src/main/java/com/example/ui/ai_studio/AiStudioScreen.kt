@@ -1,5 +1,6 @@
 package com.example.ui.ai_studio
 
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -7,7 +8,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -16,54 +16,67 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.BlurOn
+import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Cancel
+import androidx.compose.material.icons.filled.CenterFocusStrong
+import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Compare
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Face
+import androidx.compose.material.icons.filled.Hd
+import androidx.compose.material.icons.filled.HistoryEdu
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -73,18 +86,35 @@ import com.example.data.local.preferences.LuminaAppSettings
 import com.example.domain.model.AiEnhancementPreset
 import com.example.domain.model.AiOperationState
 import com.example.domain.model.AiStudioTool
+import com.example.domain.model.EditorAdjustments
+import com.example.ui.common.ImageCoordinateUtils
+import com.example.ui.common.IosSegmentedControl
+import com.example.ui.common.ProHardwarePill
+import com.example.ui.common.ProInstrumentCard
+import com.example.ui.common.ProScoreGaugeBar
+import com.example.ui.common.ProStudioButton
+import com.example.ui.common.ProTactileSlider
+import com.example.ui.common.ProTelemetryPill
 import com.example.ui.theme.AmberPro
+import com.example.ui.theme.BezelHairline
+import com.example.ui.theme.CinemaRecRed
 import com.example.ui.theme.CrimsonAlert
+import com.example.ui.theme.DeepInstrumentBlack
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.EmeraldFocus
-import com.example.ui.theme.ObsidianBlack
-import com.example.ui.theme.PanelGlass
+import com.example.ui.theme.IosIndigo
+import com.example.ui.theme.IosOrange
+import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.PanelGlassStrong
 import com.example.ui.theme.SapphireBlue
+import kotlin.math.roundToInt
 
 @Composable
 fun AiStudioScreen(
     viewModel: AiStudioViewModel,
     appSettings: LuminaAppSettings,
+    onOpenInEditor: (Uri, Uri?) -> Unit = { _, _ -> },
+    onApplyDiagnosticToEditor: (Uri, Uri?, EditorAdjustments, String) -> Unit = { _, _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -95,23 +125,48 @@ fun AiStudioScreen(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri -> uri?.let { viewModel.loadSourceImage(it) } }
 
+    val activeToolGroup = remember(uiState.selectedTool) { AiToolGroup.forTool(uiState.selectedTool) }
+    var selectedGroup by remember { mutableStateOf(activeToolGroup) }
+    LaunchedEffect(uiState.selectedTool) {
+        selectedGroup = AiToolGroup.forTool(uiState.selectedTool)
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        // Header bar
+        // Pro AI Studio Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surface)
+                .border(0.75.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                .windowInsetsPadding(WindowInsets.statusBars)
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
-                Text("LUMINA AI STUDIO", style = MaterialTheme.typography.titleMedium, color = ElectricViolet)
-                Text(uiState.selectedTool.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "LUMINA AI STUDIO",
+                        style = MaterialTheme.typography.titleMedium.copy(letterSpacing = 0.8.sp),
+                        color = ElectricViolet
+                    )
+                    ProTelemetryPill(
+                        label = "",
+                        value = if (appSettings.aiPreferLocalWhenPossible) "LOCAL FIRST" else "GEMINI + LOCAL",
+                        dotColor = EmeraldFocus,
+                        accentColor = SapphireBlue
+                    )
+                }
+                Text(
+                    uiState.selectedTool.subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
@@ -132,6 +187,27 @@ fun AiStudioScreen(
                         )
                     }
                     IconButton(
+                        onClick = { viewModel.clearResult() },
+                        modifier = Modifier.testTag("ai_reset_result_button")
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = "Descartar resultado IA")
+                    }
+                    IconButton(
+                        onClick = {
+                            val existing = uiState.lastSavedUri
+                            if (existing != null) {
+                                onOpenInEditor(existing, uiState.sourceUri)
+                            } else {
+                                viewModel.saveAiResultToGallery(appSettings) { savedUri, origUri ->
+                                    onOpenInEditor(savedUri, origUri)
+                                }
+                            }
+                        },
+                        modifier = Modifier.testTag("ai_send_to_editor_button")
+                    ) {
+                        Icon(Icons.Default.Edit, contentDescription = "Abrir resultado en Editor", tint = SapphireBlue)
+                    }
+                    IconButton(
                         onClick = { viewModel.saveAiResultToGallery(appSettings) },
                         modifier = Modifier.testTag("ai_save_button")
                     ) {
@@ -141,103 +217,171 @@ fun AiStudioScreen(
             }
         }
 
-        // Tool selector strip (all 10 AI tools)
-        Row(
+        // Clean iOS-style Segmented Tool Categories + Contextual Tools
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surface)
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .border(0.75.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
-            AiStudioTool.entries.forEach { tool ->
-                FilterChip(
-                    selected = uiState.selectedTool == tool,
-                    onClick = { viewModel.selectTool(tool) },
-                    label = { Text(tool.label, fontSize = 11.sp) },
-                    modifier = Modifier.testTag("ai_tool_${tool.name.lowercase()}")
-                )
+            IosSegmentedControl(
+                options = AiToolGroup.entries.map { it.label },
+                selectedIndex = AiToolGroup.entries.indexOf(selectedGroup),
+                onSelect = { idx ->
+                    val group = AiToolGroup.entries[idx]
+                    selectedGroup = group
+                    if (AiToolGroup.forTool(uiState.selectedTool) != group) {
+                        viewModel.selectTool(group.tools.first())
+                    }
+                }
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                selectedGroup.tools.forEach { tool ->
+                    ProHardwarePill(
+                        label = tool.label,
+                        icon = toolIconFor(tool),
+                        badgeText = toolBadgeFor(tool),
+                        selected = uiState.selectedTool == tool,
+                        onClick = { viewModel.selectTool(tool) },
+                        accentColor = selectedGroup.accentColor,
+                        modifier = Modifier.testTag("ai_tool_${tool.name.lowercase()}")
+                    )
+                }
             }
         }
 
-        // Image Canvas Preview (Supports Object Remover brush strokes!)
+        // Image Viewport
+        val activeDisplayBmp = when {
+            uiState.showBeforeOriginal -> uiState.sourceBitmap
+            uiState.resultBitmap != null -> uiState.resultBitmap
+            else -> uiState.sourceBitmap
+        }
+        val canDrawMask = uiState.selectedTool == AiStudioTool.OBJECT_REMOVER &&
+            uiState.sourceBitmap != null &&
+            uiState.resultBitmap == null
+
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(260.dp)
-                .background(ObsidianBlack)
+                .height(250.dp)
+                .background(DeepInstrumentBlack)
                 .onSizeChanged {
                     canvasW = it.width.toFloat().coerceAtLeast(1f)
                     canvasH = it.height.toFloat().coerceAtLeast(1f)
                 }
-                .pointerInput(uiState.selectedTool, uiState.sourceBitmap) {
-                    if (uiState.selectedTool == AiStudioTool.OBJECT_REMOVER && uiState.sourceBitmap != null) {
+                .pointerInput(canDrawMask, uiState.sourceBitmap) {
+                    val src = uiState.sourceBitmap
+                    if (canDrawMask && src != null) {
                         detectDragGestures { change, _ ->
                             change.consume()
-                            viewModel.addMaskPoint(
-                                (change.position.x / canvasW).coerceIn(0f, 1f),
-                                (change.position.y / canvasH).coerceIn(0f, 1f)
-                            )
+                            ImageCoordinateUtils.containerOffsetToNormalizedImage(
+                                offset = change.position,
+                                containerWidth = canvasW,
+                                containerHeight = canvasH,
+                                imageWidth = src.width,
+                                imageHeight = src.height
+                            )?.let { (nx, ny) -> viewModel.addMaskPoint(nx, ny) }
                         }
                     }
                 }
-                .pointerInput(uiState.selectedTool, uiState.sourceBitmap) {
-                    if (uiState.selectedTool == AiStudioTool.OBJECT_REMOVER && uiState.sourceBitmap != null) {
+                .pointerInput(canDrawMask, uiState.sourceBitmap) {
+                    val src = uiState.sourceBitmap
+                    if (canDrawMask && src != null) {
                         detectTapGestures { offset ->
-                            viewModel.addMaskPoint(
-                                (offset.x / canvasW).coerceIn(0f, 1f),
-                                (offset.y / canvasH).coerceIn(0f, 1f)
-                            )
+                            ImageCoordinateUtils.containerOffsetToNormalizedImage(
+                                offset = offset,
+                                containerWidth = canvasW,
+                                containerHeight = canvasH,
+                                imageWidth = src.width,
+                                imageHeight = src.height
+                            )?.let { (nx, ny) -> viewModel.addMaskPoint(nx, ny) }
                         }
                     }
                 },
             contentAlignment = Alignment.Center
         ) {
-            val displayBmp = when {
-                uiState.showBeforeOriginal -> uiState.sourceBitmap
-                uiState.resultBitmap != null -> uiState.resultBitmap
-                else -> uiState.sourceBitmap
-            }
-
-            if (displayBmp != null) {
+            if (activeDisplayBmp != null) {
                 Image(
-                    bitmap = displayBmp.asImageBitmap(),
+                    bitmap = activeDisplayBmp.asImageBitmap(),
                     contentDescription = "Fotografía en AI Studio",
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize()
                 )
-                if (uiState.selectedTool == AiStudioTool.OBJECT_REMOVER && uiState.maskBrushPoints.isNotEmpty() && uiState.resultBitmap == null) {
+                if (canDrawMask && uiState.maskBrushPoints.isNotEmpty()) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
+                        val fitted = ImageCoordinateUtils.computeFittedImageRect(
+                            size.width, size.height, activeDisplayBmp.width, activeDisplayBmp.height
+                        )
+                        val radPx = (minOf(fitted.width, fitted.height) * 0.045f).coerceIn(8.dp.toPx(), 24.dp.toPx())
                         uiState.maskBrushPoints.forEach { (nx, ny) ->
+                            val pt = ImageCoordinateUtils.normalizedImageToContainerOffset(
+                                nx, ny, size.width, size.height, activeDisplayBmp.width, activeDisplayBmp.height
+                            )
                             drawCircle(
-                                color = Color(0x99FF2D55),
-                                radius = 16.dp.toPx(),
-                                center = Offset(nx * size.width, ny * size.height)
+                                color = CinemaRecRed.copy(alpha = 0.55f),
+                                radius = radPx,
+                                center = pt
                             )
                         }
                     }
                 }
-                if (uiState.resultBitmap != null) {
-                    Text(
-                        text = if (uiState.showBeforeOriginal) "ORIGINAL" else "RESULTADO IA",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (uiState.showBeforeOriginal) AmberPro else SapphireBlue,
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(8.dp)
-                            .background(PanelGlass, RoundedCornerShape(6.dp))
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
+
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .fillMaxWidth()
+                        .padding(8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    if (uiState.resultBitmap != null) {
+                        ProTelemetryPill(
+                            label = "SALIDA",
+                            value = if (uiState.showBeforeOriginal) "ORIGINAL" else "PROCESADO IA",
+                            dotColor = if (uiState.showBeforeOriginal) AmberPro else EmeraldFocus,
+                            accentColor = if (uiState.showBeforeOriginal) AmberPro else SapphireBlue
+                        )
+                    } else if (canDrawMask) {
+                        ProTelemetryPill(
+                            label = "MÁSCARA",
+                            value = "${uiState.maskBrushPoints.size} PUNTOS",
+                            dotColor = CinemaRecRed,
+                            accentColor = Color.White
+                        )
+                    } else {
+                        Spacer(modifier = Modifier.width(1.dp))
+                    }
+                    ProTelemetryPill(
+                        label = "IMG",
+                        value = "${activeDisplayBmp.width}×${activeDisplayBmp.height}",
+                        accentColor = Color.White
                     )
                 }
             } else {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(20.dp)) {
-                    Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = ElectricViolet, modifier = Modifier.size(48.dp))
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .padding(20.dp)
+                        .background(PanelGlassStrong, RoundedCornerShape(18.dp))
+                        .border(0.85.dp, BezelHairline, RoundedCornerShape(18.dp))
+                        .padding(20.dp)
+                ) {
+                    Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = ElectricViolet, modifier = Modifier.size(44.dp))
                     Spacer(modifier = Modifier.height(8.dp))
                     Text("Selecciona una fotografía real para analizar o restaurar", style = MaterialTheme.typography.bodyMedium, color = Color.White)
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Button(onClick = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) {
-                        Text("Elegir Fotografía")
-                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    ProStudioButton(
+                        text = "Elegir Fotografía",
+                        icon = Icons.Default.AddPhotoAlternate,
+                        isPrimary = true,
+                        onClick = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+                    )
                 }
             }
 
@@ -246,73 +390,112 @@ fun AiStudioScreen(
                 val load = uiState.operationState as AiOperationState.Loading
                 Column(
                     modifier = Modifier
-                        .background(PanelGlass, RoundedCornerShape(16.dp))
-                        .padding(16.dp),
+                        .background(PanelGlassStrong, RoundedCornerShape(16.dp))
+                        .border(0.9.dp, SapphireBlue.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                        .padding(18.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     CircularProgressIndicator(color = SapphireBlue)
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
                     Text(load.stageLabel, style = MaterialTheme.typography.bodySmall, color = Color.White)
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedButton(
+                    Spacer(modifier = Modifier.height(10.dp))
+                    ProStudioButton(
+                        text = "Cancelar Operación IA",
+                        icon = Icons.Default.Cancel,
+                        isDanger = true,
                         onClick = { viewModel.cancelActiveOperation() },
                         modifier = Modifier.testTag("ai_cancel_button")
-                    ) {
-                        Icon(Icons.Default.Cancel, contentDescription = null, tint = CrimsonAlert, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Cancelar IA", color = Color.White)
-                    }
+                    )
                 }
             }
         }
 
-        // Tool Controls & Output Section
+        // Tool Controls & Output Telemetry Section
         Column(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Error or Success Banner
+            if (appSettings.aiPreferLocalWhenPossible) {
+                ProTelemetryPill(
+                    label = "MODO",
+                    value = "PROCESAMIENTO LOCAL PRIORITARIO • GEMINI BAJO DEMANDA",
+                    dotColor = SapphireBlue,
+                    accentColor = SapphireBlue
+                )
+            }
+
+            // Error, Streaming, or Success / Diagnostic Cards
             when (val op = uiState.operationState) {
                 is AiOperationState.Error -> {
-                    Card(colors = CardDefaults.cardColors(containerColor = CrimsonAlert.copy(alpha = 0.16f))) {
-                        Text(
-                            text = op.message,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = CrimsonAlert,
-                            modifier = Modifier.padding(12.dp)
-                        )
+                    ProInstrumentCard(
+                        title = "Error de Operación IA",
+                        kicker = "DIAGNÓSTICO",
+                        accentColor = CrimsonAlert
+                    ) {
+                        Text(text = op.message, style = MaterialTheme.typography.bodySmall, color = CrimsonAlert)
                     }
                 }
                 is AiOperationState.Success -> {
-                    Card(colors = CardDefaults.cardColors(containerColor = EmeraldFocus.copy(alpha = 0.14f))) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Text(op.message, style = MaterialTheme.typography.bodySmall, color = EmeraldFocus)
-                            if (op.isEstimatedReconstruction) {
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    "Aviso técnico: parte de los detalles finos corresponden a una reconstrucción estimada por IA.",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = AmberPro
-                                )
+                    ProInstrumentCard(
+                        title = op.message,
+                        kicker = "RESULTADO IA",
+                        accentColor = EmeraldFocus,
+                        rightBadge = op.diagnostic?.let { "${it.overallScore}/100" }
+                    ) {
+                        if (op.isEstimatedReconstruction) {
+                            ProTelemetryPill(
+                                label = "AVISO",
+                                value = "DETALLES FINOS ESTIMADOS POR IA",
+                                dotColor = AmberPro,
+                                accentColor = AmberPro
+                            )
+                        }
+                        op.diagnostic?.let { d ->
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                ProTelemetryPill(label = "DESENFOQUE", value = d.blurType, accentColor = Color.White)
+                                ProTelemetryPill(label = "RUIDO", value = d.noiseLevel, accentColor = Color.White)
+                                ProTelemetryPill(label = "ROSTRO", value = if (d.faceDetected) "DETECTADO" else "NO", accentColor = SapphireBlue)
                             }
-                            op.diagnostic?.let { d ->
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    "Calidad: ${d.overallScore}/100 • Nitidez: ${d.sharpnessScore} • Luz: ${d.lightingScore} • Ruido: ${d.noiseLevel}",
-                                    style = MaterialTheme.typography.labelSmall
+                            ProScoreGaugeBar("Nitidez", "${d.sharpnessScore}/100", d.sharpnessScore / 100f, SapphireBlue)
+                            ProScoreGaugeBar("Iluminación", "${d.lightingScore}/100", d.lightingScore / 100f, AmberPro)
+                            ProScoreGaugeBar("Contraste", "${d.contrastScore}/100", d.contrastScore / 100f, ElectricViolet)
+                            ProScoreGaugeBar("Colorimetría", "${d.colorScore}/100", d.colorScore / 100f, EmeraldFocus)
+                            Text(d.summary, style = MaterialTheme.typography.bodySmall)
+                            uiState.sourceUri?.let { srcUri ->
+                                ProStudioButton(
+                                    text = "Aplicar Diagnóstico en Editor",
+                                    icon = Icons.Default.Edit,
+                                    isPrimary = true,
+                                    onClick = {
+                                        val adj = viewModel.buildAdjustmentsFromDiagnostic(
+                                            diag = d,
+                                            preset = uiState.enhancementPreset,
+                                            intensity = uiState.enhanceIntensity
+                                        )
+                                        onApplyDiagnosticToEditor(
+                                            srcUri,
+                                            srcUri,
+                                            adj,
+                                            "Diagnóstico Gemini (${uiState.enhancementPreset.label}) cargado"
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
                                 )
-                                Text(d.summary, style = MaterialTheme.typography.bodySmall)
                             }
                         }
                     }
                 }
                 is AiOperationState.Streaming -> {
-                    Card {
-                        Text(op.partialText, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
+                    ProInstrumentCard(title = "Analizando con Gemini...", accentColor = ElectricViolet) {
+                        Text(op.partialText, style = MaterialTheme.typography.bodySmall)
                     }
                 }
                 else -> Unit
@@ -320,190 +503,361 @@ fun AiStudioScreen(
 
             when (uiState.selectedTool) {
                 AiStudioTool.AUTO_ENHANCE -> {
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ProInstrumentCard(
+                        title = "Revelado Automático Inteligente",
+                        kicker = "PERFIL DE MEJORA",
+                        accentColor = ElectricViolet
                     ) {
-                        AiEnhancementPreset.entries.forEach { preset ->
-                            FilterChip(
-                                selected = uiState.enhancementPreset == preset,
-                                onClick = { viewModel.setEnhancementPreset(preset) },
-                                label = { Text(preset.label, fontSize = 11.sp) }
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            AiEnhancementPreset.entries.forEach { preset ->
+                                ProHardwarePill(
+                                    label = preset.label,
+                                    selected = uiState.enhancementPreset == preset,
+                                    onClick = { viewModel.setEnhancementPreset(preset) },
+                                    accentColor = ElectricViolet
+                                )
+                            }
+                        }
+                        ProTactileSlider(
+                            label = "Intensidad de Procesado",
+                            value = uiState.enhanceIntensity,
+                            valueRange = 0.2f..1.5f,
+                            neutralValue = 1f,
+                            valueFormatter = { "${(it * 100).roundToInt()}%" },
+                            accentColor = ElectricViolet,
+                            onDarkCanvas = false,
+                            onValueChange = viewModel::setEnhanceIntensity
+                        )
+                        if (appSettings.aiPreferLocalWhenPossible) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                ProStudioButton(
+                                    text = "Mejora Local",
+                                    isPrimary = true,
+                                    enabled = uiState.sourceBitmap != null,
+                                    onClick = { viewModel.runAutoEnhanceLocal() },
+                                    modifier = Modifier.weight(1f).testTag("ai_enhance_local_button")
+                                )
+                                ProStudioButton(
+                                    text = "Gemini IA",
+                                    icon = Icons.Default.AutoAwesome,
+                                    enabled = uiState.sourceBitmap != null,
+                                    onClick = { viewModel.runAutoEnhanceWithAi(appSettings) },
+                                    modifier = Modifier.weight(1f).testTag("ai_enhance_button")
+                                )
+                            }
+                        } else {
+                            ProStudioButton(
+                                text = "MEJORAR CON GEMINI IA",
+                                icon = Icons.Default.AutoAwesome,
+                                isPrimary = true,
+                                enabled = uiState.sourceBitmap != null,
+                                onClick = { viewModel.runAutoEnhanceWithAi(appSettings) },
+                                modifier = Modifier.fillMaxWidth().testTag("ai_enhance_button")
+                            )
+                            ProStudioButton(
+                                text = "Mejora Rápida Offline (Local)",
+                                enabled = uiState.sourceBitmap != null,
+                                onClick = { viewModel.runAutoEnhanceLocal() },
+                                modifier = Modifier.fillMaxWidth().testTag("ai_enhance_local_button")
                             )
                         }
-                    }
-                    Text("Intensidad: ${(uiState.enhanceIntensity * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
-                    Slider(value = uiState.enhanceIntensity, onValueChange = viewModel::setEnhanceIntensity, valueRange = 0.2f..1.5f)
-                    Button(
-                        onClick = { viewModel.runAutoEnhanceWithAi(appSettings) },
-                        enabled = uiState.sourceBitmap != null,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(
-                                Brush.horizontalGradient(listOf(ElectricViolet, SapphireBlue)),
-                                RoundedCornerShape(12.dp)
-                            )
-                            .testTag("ai_enhance_button"),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent)
-                    ) {
-                        Icon(Icons.Default.AutoAwesome, contentDescription = null)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("MEJORAR CON IA")
                     }
                 }
 
                 AiStudioTool.DEBLUR_PRO -> {
-                    uiState.localBlurSummary?.let {
-                        Text("Diagnóstico local: $it", style = MaterialTheme.typography.labelSmall, color = SapphireBlue)
-                    }
-                    Text("Intensidad recuperación: ${(uiState.deblurRecovery * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
-                    Slider(value = uiState.deblurRecovery, onValueChange = {
-                        viewModel.updateDeblurParams(it, uiState.deblurSharpness, uiState.deblurDenoise, uiState.deblurTexturePreserve, uiState.deblurFaceProtect)
-                    })
-                    Text("Nitidez: ${(uiState.deblurSharpness * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
-                    Slider(value = uiState.deblurSharpness, onValueChange = {
-                        viewModel.updateDeblurParams(uiState.deblurRecovery, it, uiState.deblurDenoise, uiState.deblurTexturePreserve, uiState.deblurFaceProtect)
-                    })
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Text("Protección facial", style = MaterialTheme.typography.bodySmall)
-                        Switch(checked = uiState.deblurFaceProtect, onCheckedChange = {
-                            viewModel.updateDeblurParams(uiState.deblurRecovery, uiState.deblurSharpness, uiState.deblurDenoise, uiState.deblurTexturePreserve, it)
-                        })
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = { viewModel.runDeblurPro(false, appSettings) },
-                            enabled = uiState.sourceBitmap != null,
-                            modifier = Modifier.weight(1f)
-                        ) { Text("Deblur Local") }
-                        Button(
-                            onClick = { viewModel.runDeblurPro(true, appSettings) },
-                            enabled = uiState.sourceBitmap != null,
-                            modifier = Modifier.weight(1f)
-                        ) { Text("Deblur Gemini") }
+                    ProInstrumentCard(
+                        title = "AI Deblur Pro",
+                        kicker = "DECONVOLUCIÓN Y ENFOQUE",
+                        accentColor = SapphireBlue,
+                        rightBadge = uiState.localBlurSummary
+                    ) {
+                        ProTactileSlider(
+                            label = "Recuperación de Movimiento",
+                            value = uiState.deblurRecovery,
+                            valueRange = 0f..1f,
+                            neutralValue = 0.5f,
+                            valueFormatter = { "${(it * 100).roundToInt()}%" },
+                            accentColor = SapphireBlue,
+                            onDarkCanvas = false,
+                            onValueChange = {
+                                viewModel.updateDeblurParams(it, uiState.deblurSharpness, uiState.deblurDenoise, uiState.deblurTexturePreserve, uiState.deblurFaceProtect)
+                            }
+                        )
+                        ProTactileSlider(
+                            label = "Micro-Nitidez Óptica",
+                            value = uiState.deblurSharpness,
+                            valueRange = 0f..1f,
+                            neutralValue = 0.5f,
+                            valueFormatter = { "${(it * 100).roundToInt()}%" },
+                            accentColor = ElectricViolet,
+                            onDarkCanvas = false,
+                            onValueChange = {
+                                viewModel.updateDeblurParams(uiState.deblurRecovery, it, uiState.deblurDenoise, uiState.deblurTexturePreserve, uiState.deblurFaceProtect)
+                            }
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                            Text("Protección natural facial", style = MaterialTheme.typography.bodySmall)
+                            Switch(checked = uiState.deblurFaceProtect, onCheckedChange = {
+                                viewModel.updateDeblurParams(uiState.deblurRecovery, uiState.deblurSharpness, uiState.deblurDenoise, uiState.deblurTexturePreserve, it)
+                            })
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ProStudioButton(
+                                text = "Deblur Local",
+                                enabled = uiState.sourceBitmap != null,
+                                onClick = { viewModel.runDeblurPro(false, appSettings) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            ProStudioButton(
+                                text = "Deblur Gemini",
+                                icon = Icons.Default.AutoAwesome,
+                                isPrimary = true,
+                                enabled = uiState.sourceBitmap != null,
+                                onClick = { viewModel.runDeblurPro(true, appSettings) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
                 }
 
                 AiStudioTool.SUPER_RES -> {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(2, 4).forEach { scale ->
-                            FilterChip(
-                                selected = uiState.superResScale == scale,
-                                onClick = { viewModel.setSuperResParams(scale, uiState.superResFormat) },
-                                label = { Text("${scale}x") }
+                    ProInstrumentCard(title = "Super Resolution", kicker = "ESCALADO INTELIGENTE", accentColor = AmberPro) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                            listOf(2, 4).forEach { scale ->
+                                ProHardwarePill(
+                                    label = "Escala ${scale}x",
+                                    selected = uiState.superResScale == scale,
+                                    onClick = { viewModel.setSuperResParams(scale, uiState.superResFormat) },
+                                    accentColor = AmberPro
+                                )
+                            }
+                            listOf(OutputImageFormat.JPEG, OutputImageFormat.PNG, OutputImageFormat.WEBP).forEach { fmt ->
+                                ProHardwarePill(
+                                    label = fmt.extension.uppercase(),
+                                    selected = uiState.superResFormat == fmt,
+                                    onClick = { viewModel.setSuperResParams(uiState.superResScale, fmt) },
+                                    accentColor = SapphireBlue
+                                )
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ProStudioButton(
+                                text = "Escalar ${uiState.superResScale}x Local",
+                                enabled = uiState.sourceBitmap != null,
+                                onClick = { viewModel.runSuperResolution(false, appSettings) },
+                                modifier = Modifier.weight(1f)
                             )
-                        }
-                        listOf(OutputImageFormat.JPEG, OutputImageFormat.PNG, OutputImageFormat.WEBP).forEach { fmt ->
-                            FilterChip(
-                                selected = uiState.superResFormat == fmt,
-                                onClick = { viewModel.setSuperResParams(uiState.superResScale, fmt) },
-                                label = { Text(fmt.label, fontSize = 11.sp) }
+                            ProStudioButton(
+                                text = "Detalle Gemini",
+                                icon = Icons.Default.AutoAwesome,
+                                isPrimary = true,
+                                enabled = uiState.sourceBitmap != null,
+                                onClick = { viewModel.runSuperResolution(true, appSettings) },
+                                modifier = Modifier.weight(1f)
                             )
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { viewModel.runSuperResolution(false, appSettings) }, enabled = uiState.sourceBitmap != null, modifier = Modifier.weight(1f)) {
-                            Text("Escalar ${uiState.superResScale}x Local")
-                        }
-                        Button(onClick = { viewModel.runSuperResolution(true, appSettings) }, enabled = uiState.sourceBitmap != null, modifier = Modifier.weight(1f)) {
-                            Text("Detalle Gemini")
                         }
                     }
                 }
 
                 AiStudioTool.DENOISE -> {
-                    Text("Reducción de ruido: ${(uiState.denoiseStrength * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
-                    Slider(value = uiState.denoiseStrength, onValueChange = { viewModel.setDenoiseParams(it, uiState.denoisePreserveGrain) })
-                    Text("Conservar grano artístico: ${(uiState.denoisePreserveGrain * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
-                    Slider(value = uiState.denoisePreserveGrain, onValueChange = { viewModel.setDenoiseParams(uiState.denoiseStrength, it) })
-                    Button(onClick = { viewModel.runAiDenoise() }, enabled = uiState.sourceBitmap != null, modifier = Modifier.fillMaxWidth()) {
-                        Text("Ejecutar AI Denoise")
+                    ProInstrumentCard(title = "AI Denoise", kicker = "LIMPIEZA ALTO ISO", accentColor = SapphireBlue) {
+                        ProTactileSlider(
+                            label = "Reducción de Ruido Cromático/Luma",
+                            value = uiState.denoiseStrength,
+                            valueRange = 0f..1f,
+                            neutralValue = 0.5f,
+                            valueFormatter = { "${(it * 100).roundToInt()}%" },
+                            accentColor = SapphireBlue,
+                            onDarkCanvas = false,
+                            onValueChange = { viewModel.setDenoiseParams(it, uiState.denoisePreserveGrain) }
+                        )
+                        ProTactileSlider(
+                            label = "Conservar Grano Fílmico",
+                            value = uiState.denoisePreserveGrain,
+                            valueRange = 0f..1f,
+                            neutralValue = 0.2f,
+                            valueFormatter = { "${(it * 100).roundToInt()}%" },
+                            accentColor = AmberPro,
+                            onDarkCanvas = false,
+                            onValueChange = { viewModel.setDenoiseParams(uiState.denoiseStrength, it) }
+                        )
+                        ProStudioButton(
+                            text = "Ejecutar AI Denoise",
+                            isPrimary = true,
+                            enabled = uiState.sourceBitmap != null,
+                            onClick = { viewModel.runAiDenoise() },
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 }
 
                 AiStudioTool.PORTRAIT_AI -> {
-                    Text("Mejora iluminación facial, balance de piel y ojos preservando la identidad.", style = MaterialTheme.typography.bodySmall)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { viewModel.runPortraitEnhancement(false, appSettings) }, enabled = uiState.sourceBitmap != null, modifier = Modifier.weight(1f)) {
-                            Text("Retrato Local")
-                        }
-                        Button(onClick = { viewModel.runPortraitEnhancement(true, appSettings) }, enabled = uiState.sourceBitmap != null, modifier = Modifier.weight(1f)) {
-                            Text("Retrato Gemini")
+                    ProInstrumentCard(title = "AI Portrait Studio", kicker = "RETRATO COMPUTACIONAL", accentColor = ElectricViolet) {
+                        Text("Optimiza iluminación facial, contraste ocular y tono natural de piel preservando identidad.", style = MaterialTheme.typography.bodySmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ProStudioButton(
+                                text = "Retrato Local",
+                                enabled = uiState.sourceBitmap != null,
+                                onClick = { viewModel.runPortraitEnhancement(false, appSettings) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            ProStudioButton(
+                                text = "Retrato Gemini",
+                                icon = Icons.Default.AutoAwesome,
+                                isPrimary = true,
+                                enabled = uiState.sourceBitmap != null,
+                                onClick = { viewModel.runPortraitEnhancement(true, appSettings) },
+                                modifier = Modifier.weight(1f)
+                            )
                         }
                     }
                 }
 
                 AiStudioTool.OBJECT_REMOVER -> {
-                    Text("Dibuja con el dedo sobre la imagen para marcar los objetos o personas que deseas eliminar (${uiState.maskBrushPoints.size} puntos).", style = MaterialTheme.typography.bodySmall)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { viewModel.clearMaskPoints() }) { Text("Limpiar") }
-                        OutlinedButton(onClick = { viewModel.runObjectRemover(false, appSettings) }, enabled = uiState.sourceBitmap != null) { Text("Relleno Local") }
-                        Button(onClick = { viewModel.runObjectRemover(true, appSettings) }, enabled = uiState.sourceBitmap != null) { Text("Inpainting Gemini") }
+                    ProInstrumentCard(
+                        title = "Borrador Inteligente",
+                        kicker = "INPAINTING DE MÁSCARA",
+                        accentColor = CinemaRecRed,
+                        rightBadge = "${uiState.maskBrushPoints.size} pts"
+                    ) {
+                        Text(
+                            if (uiState.resultBitmap != null) "Resultado listo. Pulsa Reiniciar resultado arriba para marcar otra zona."
+                            else "Pinta directamente con el dedo sobre la imagen para seleccionar los objetos a eliminar.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                            ProStudioButton(
+                                text = "Deshacer",
+                                icon = Icons.AutoMirrored.Filled.Undo,
+                                enabled = uiState.maskBrushPoints.isNotEmpty(),
+                                onClick = { viewModel.undoLastMaskPoint() }
+                            )
+                            ProStudioButton(
+                                text = "Limpiar",
+                                enabled = uiState.maskBrushPoints.isNotEmpty(),
+                                isDanger = true,
+                                onClick = { viewModel.clearMaskPoints() }
+                            )
+                            ProStudioButton(
+                                text = "Inpaint Local",
+                                enabled = uiState.sourceBitmap != null && uiState.maskBrushPoints.isNotEmpty(),
+                                onClick = { viewModel.runObjectRemover(false, appSettings) }
+                            )
+                            ProStudioButton(
+                                text = "Inpaint Gemini",
+                                icon = Icons.Default.AutoAwesome,
+                                isPrimary = true,
+                                enabled = uiState.sourceBitmap != null && uiState.maskBrushPoints.isNotEmpty(),
+                                onClick = { viewModel.runObjectRemover(true, appSettings) }
+                            )
+                        }
                     }
                 }
 
                 AiStudioTool.BACKGROUND_STUDIO -> {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                        OutlinedButton(onClick = { viewModel.runBackgroundStudio("BLUR", appSettings) }, enabled = uiState.sourceBitmap != null) { Text("Desenfocar") }
-                        OutlinedButton(onClick = { viewModel.runBackgroundStudio("STUDIO_LOCAL", appSettings) }, enabled = uiState.sourceBitmap != null) { Text("Estudio Oscuro") }
-                        OutlinedButton(onClick = { viewModel.runBackgroundStudio("TRANSPARENT", appSettings) }, enabled = uiState.sourceBitmap != null) { Text("Transparente") }
-                    }
-                    OutlinedTextField(
-                        value = uiState.backgroundPrompt,
-                        onValueChange = viewModel::setBackgroundPrompt,
-                        label = { Text("Descripción del nuevo fondo") },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Button(onClick = { viewModel.runBackgroundStudio("PROMPT", appSettings) }, enabled = uiState.sourceBitmap != null, modifier = Modifier.fillMaxWidth()) {
-                        Text("Sustituir fondo con Gemini")
+                    ProInstrumentCard(title = "Fondo Studio", kicker = "SEGMENTACIÓN Y REEMPLAZO", accentColor = ElectricViolet) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                            ProStudioButton(text = "Desenfocar", enabled = uiState.sourceBitmap != null, onClick = { viewModel.runBackgroundStudio("BLUR", appSettings) })
+                            ProStudioButton(text = "Estudio Oscuro", enabled = uiState.sourceBitmap != null, onClick = { viewModel.runBackgroundStudio("STUDIO_LOCAL", appSettings) })
+                            ProStudioButton(text = "Transparente", enabled = uiState.sourceBitmap != null, onClick = { viewModel.runBackgroundStudio("TRANSPARENT", appSettings) })
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                            listOf(
+                                "Fondo de estudio minimalista gris grafito suave",
+                                "Atardecer dorado con bokeh cinematográfico",
+                                "Cafetería urbana con luces cálidas desenfocadas",
+                                "Fondo blanco limpio de galería profesional"
+                            ).forEach { bgIdea ->
+                                ProHardwarePill(
+                                    label = bgIdea,
+                                    selected = uiState.backgroundPrompt == bgIdea,
+                                    onClick = { viewModel.setBackgroundPrompt(bgIdea) },
+                                    accentColor = SapphireBlue
+                                )
+                            }
+                        }
+                        OutlinedTextField(
+                            value = uiState.backgroundPrompt,
+                            onValueChange = viewModel::setBackgroundPrompt,
+                            label = { Text("Descripción del nuevo fondo") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        ProStudioButton(
+                            text = "Sustituir fondo con Gemini",
+                            icon = Icons.Default.AutoAwesome,
+                            isPrimary = true,
+                            enabled = uiState.sourceBitmap != null,
+                            onClick = { viewModel.runBackgroundStudio("PROMPT", appSettings) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 }
 
                 AiStudioTool.PHOTO_RESTORE -> {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Text("Colorear fotografía en blanco y negro", style = MaterialTheme.typography.bodySmall)
-                        Switch(checked = uiState.restoreColorizeBw, onCheckedChange = viewModel::setRestoreColorize)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { viewModel.runPhotoRestore(false, appSettings) }, enabled = uiState.sourceBitmap != null, modifier = Modifier.weight(1f)) {
-                            Text("Restaurar Local")
+                    ProInstrumentCard(title = "AI Restore", kicker = "RESTAURACIÓN DE ARCHIVO", accentColor = AmberPro) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                            Text("Colorear fotografía en blanco y negro", style = MaterialTheme.typography.bodySmall)
+                            Switch(checked = uiState.restoreColorizeBw, onCheckedChange = viewModel::setRestoreColorize)
                         }
-                        Button(onClick = { viewModel.runPhotoRestore(true, appSettings) }, enabled = uiState.sourceBitmap != null, modifier = Modifier.weight(1f)) {
-                            Text("Restaurar Gemini")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ProStudioButton(
+                                text = "Restaurar Local",
+                                enabled = uiState.sourceBitmap != null,
+                                onClick = { viewModel.runPhotoRestore(false, appSettings) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            ProStudioButton(
+                                text = "Restaurar Gemini",
+                                icon = Icons.Default.AutoAwesome,
+                                isPrimary = true,
+                                enabled = uiState.sourceBitmap != null,
+                                onClick = { viewModel.runPhotoRestore(true, appSettings) },
+                                modifier = Modifier.weight(1f)
+                            )
                         }
                     }
                 }
 
                 AiStudioTool.GENERATIVE_EDIT -> {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                        listOf(
-                            "Mejora la iluminación sin modificar mi rostro",
-                            "Haz que parezca una fotografía de estudio",
-                            "Cambia el cielo por uno natural",
-                            "Crea una iluminación cinematográfica"
-                        ).forEach { suggestion ->
-                            FilterChip(
-                                selected = false,
-                                onClick = { viewModel.setGenerativePrompt(suggestion) },
-                                label = { Text(suggestion, fontSize = 11.sp) }
+                    ProInstrumentCard(title = "Edición Generativa", kicker = "INSTRUCCIÓN DIRIGIDA", accentColor = ElectricViolet) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                            listOf(
+                                "Mejora la iluminación sin modificar mi rostro",
+                                "Haz que parezca una fotografía de estudio",
+                                "Cambia el cielo por uno natural",
+                                "Crea una iluminación cinematográfica"
+                            ).forEach { suggestion ->
+                                ProHardwarePill(
+                                    label = suggestion,
+                                    selected = uiState.generativePrompt == suggestion,
+                                    onClick = { viewModel.setGenerativePrompt(suggestion) },
+                                    accentColor = ElectricViolet
+                                )
+                            }
+                        }
+                        OutlinedTextField(
+                            value = uiState.generativePrompt,
+                            onValueChange = viewModel::setGenerativePrompt,
+                            label = { Text("Instrucción para Gemini") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        ProStudioButton(
+                            text = "Aplicar Edición Generativa",
+                            icon = Icons.Default.AutoAwesome,
+                            isPrimary = true,
+                            enabled = uiState.sourceBitmap != null && uiState.generativePrompt.isNotBlank(),
+                            onClick = { viewModel.runGenerativeEdit(appSettings) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (uiState.generativeHistory.isNotEmpty()) {
+                            Text(
+                                "Secuencia: ${uiState.generativeHistory.joinToString(" → ")}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily)
                             )
                         }
-                    }
-                    OutlinedTextField(
-                        value = uiState.generativePrompt,
-                        onValueChange = viewModel::setGenerativePrompt,
-                        label = { Text("Instrucción para Gemini") },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Button(
-                        onClick = { viewModel.runGenerativeEdit(appSettings) },
-                        enabled = uiState.sourceBitmap != null && uiState.generativePrompt.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Aplicar edición generativa")
-                    }
-                    if (uiState.generativeHistory.isNotEmpty()) {
-                        Text("Historial secuencial: ${uiState.generativeHistory.joinToString(" → ")}", style = MaterialTheme.typography.labelSmall)
                     }
                 }
 
@@ -515,29 +869,27 @@ fun AiStudioScreen(
                             "¿Está bien expuesta?",
                             "¿Tiene demasiado ruido?"
                         ).forEach { q ->
-                            FilterChip(
+                            ProHardwarePill(
+                                label = q,
                                 selected = false,
                                 onClick = { viewModel.sendAssistantMessage(q, appSettings) },
-                                label = { Text(q, fontSize = 11.sp) }
+                                accentColor = SapphireBlue
                             )
                         }
                     }
                     uiState.chatMessages.forEach { msg ->
-                        Card(
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (msg.isUser) ElectricViolet.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surface
-                            ),
-                            modifier = Modifier.fillMaxWidth()
+                        ProInstrumentCard(
+                            title = if (msg.isUser) "Tu consulta" else "Copiloto Lumina",
+                            accentColor = if (msg.isUser) ElectricViolet else SapphireBlue
                         ) {
-                            Column(modifier = Modifier.padding(10.dp)) {
-                                Text(if (msg.isUser) "Tú" else "Asistente Lumina", style = MaterialTheme.typography.labelSmall, color = SapphireBlue)
-                                Text(msg.text, style = MaterialTheme.typography.bodySmall)
-                                if (msg.actionableAdjustment != null && msg.actionLabel != null) {
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    OutlinedButton(onClick = { viewModel.applyAssistantSuggestedAdjustment(msg.actionableAdjustment) }) {
-                                        Text(msg.actionLabel, fontSize = 11.sp)
-                                    }
-                                }
+                            Text(msg.text, style = MaterialTheme.typography.bodySmall)
+                            if (msg.actionableAdjustment != null && msg.actionLabel != null) {
+                                ProStudioButton(
+                                    text = msg.actionLabel,
+                                    icon = Icons.Default.AutoFixHigh,
+                                    isPrimary = true,
+                                    onClick = { viewModel.applyAssistantSuggestedAdjustment(msg.actionableAdjustment) }
+                                )
                             }
                         }
                     }
@@ -545,15 +897,18 @@ fun AiStudioScreen(
                         OutlinedTextField(
                             value = uiState.chatInput,
                             onValueChange = viewModel::setChatInput,
-                            placeholder = { Text("Pregunta sobre esta foto...") },
+                            placeholder = { Text("Pregunta técnica sobre esta foto...") },
                             modifier = Modifier.weight(1f)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         IconButton(
                             onClick = { viewModel.sendAssistantMessage(null, appSettings) },
-                            enabled = uiState.sourceBitmap != null && uiState.chatInput.isNotBlank()
+                            enabled = uiState.sourceBitmap != null && uiState.chatInput.isNotBlank(),
+                            modifier = Modifier
+                                .size(48.dp)
+                                .background(ElectricViolet.copy(alpha = 0.2f), CircleShape)
                         ) {
-                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Enviar pregunta")
+                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Enviar pregunta", tint = ElectricViolet)
                         }
                     }
                 }
@@ -561,7 +916,6 @@ fun AiStudioScreen(
         }
     }
 
-    // Privacy Confirmation Dialog before Cloud Upload
     if (uiState.showRemoteConsentDialog) {
         AlertDialog(
             onDismissRequest = { viewModel.dismissRemoteConsent() },
@@ -586,4 +940,50 @@ fun AiStudioScreen(
             }
         )
     }
+}
+
+private enum class AiToolGroup(
+    val label: String,
+    val accentColor: Color,
+    val tools: List<AiStudioTool>
+) {
+    DEVELOP(
+        label = "Revelado",
+        accentColor = SapphireBlue,
+        tools = listOf(AiStudioTool.AUTO_ENHANCE, AiStudioTool.DEBLUR_PRO, AiStudioTool.SUPER_RES, AiStudioTool.DENOISE)
+    ),
+    STUDIO(
+        label = "Estudio",
+        accentColor = IosIndigo,
+        tools = listOf(AiStudioTool.PORTRAIT_AI, AiStudioTool.OBJECT_REMOVER, AiStudioTool.BACKGROUND_STUDIO, AiStudioTool.PHOTO_RESTORE)
+    ),
+    GEMINI(
+        label = "Gemini",
+        accentColor = IosOrange,
+        tools = listOf(AiStudioTool.GENERATIVE_EDIT, AiStudioTool.ASSISTANT_CHAT)
+    );
+
+    companion object {
+        fun forTool(tool: AiStudioTool): AiToolGroup =
+            entries.firstOrNull { tool in it.tools } ?: DEVELOP
+    }
+}
+
+private fun toolIconFor(tool: AiStudioTool): ImageVector = when (tool) {
+    AiStudioTool.AUTO_ENHANCE -> Icons.Default.AutoAwesome
+    AiStudioTool.DEBLUR_PRO -> Icons.Default.CenterFocusStrong
+    AiStudioTool.SUPER_RES -> Icons.Default.Hd
+    AiStudioTool.DENOISE -> Icons.Default.BlurOn
+    AiStudioTool.PORTRAIT_AI -> Icons.Default.Face
+    AiStudioTool.OBJECT_REMOVER -> Icons.Default.Brush
+    AiStudioTool.BACKGROUND_STUDIO -> Icons.Default.Layers
+    AiStudioTool.PHOTO_RESTORE -> Icons.Default.HistoryEdu
+    AiStudioTool.GENERATIVE_EDIT -> Icons.Default.AutoFixHigh
+    AiStudioTool.ASSISTANT_CHAT -> Icons.Default.Chat
+}
+
+private fun toolBadgeFor(tool: AiStudioTool): String = when (tool) {
+    AiStudioTool.DENOISE -> "LOCAL"
+    AiStudioTool.GENERATIVE_EDIT, AiStudioTool.ASSISTANT_CHAT -> "GEMINI"
+    else -> "HYBRID"
 }

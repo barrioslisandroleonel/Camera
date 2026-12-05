@@ -1,21 +1,35 @@
 package com.example
 
+import android.app.Application
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
+import androidx.compose.ui.geometry.Offset
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.ai_deblur.LocalAiImageEngines
+import com.example.core.ExifMetadataHelper
 import com.example.core.MemoryOptimizer
+import com.example.core.OutputImageFormat
+import com.example.core.StorageManager
 import com.example.data.local.db.LuminaDatabase
 import com.example.data.local.db.PhotoRecordEntity
+import com.example.data.repository.MediaRepository
 import com.example.domain.model.EditorAdjustments
 import com.example.domain.model.FilterCategory
+import com.example.domain.model.LocalMaskAdjustment
 import com.example.domain.model.NightProfile
+import com.example.domain.model.ProManualSettings
+import com.example.domain.model.SpotRetouchAction
+import com.example.domain.model.WhiteBalancePreset
+import com.example.editor.EditorViewModel
 import com.example.editor.PhotoEditorEngine
 import com.example.filters.FilterLibrary
 import com.example.image_processing.ComputationalProcessor
+import com.example.ui.common.ImageCoordinateUtils
 import com.google.common.truth.Truth.assertThat
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
@@ -39,13 +53,53 @@ class LuminaEngineRobolectricTest {
     }
 
     @Test
-    fun hardwareCapabilityInspector_guardsMissingEncoderProfilesSafely() {
+    fun hardwareCapabilityInspector_infersVideoQualitiesAndGuardsHighSpeedSafely() {
         assertThat(
-            com.example.camera.HardwareCapabilityInspector.hasSupportedStandardEncoderProfiles("non_existent_cam")
+            com.example.camera.HardwareCapabilityInspector.supportsHighSpeed120Fps(null)
         ).isFalse()
-        assertThat(
-            com.example.camera.HardwareCapabilityInspector.hasSupportedHighSpeedEncoderProfiles("non_existent_cam", null)
-        ).isFalse()
+        val inferred = com.example.camera.HardwareCapabilityInspector.inferVideoQualitiesFromSizes(
+            listOf(android.util.Size(1920, 1080), android.util.Size(1280, 720))
+        )
+        assertThat(inferred).containsExactly(
+            com.example.domain.model.VideoQualityOption.FHD,
+            com.example.domain.model.VideoQualityOption.HD,
+            com.example.domain.model.VideoQualityOption.SD
+        )
+    }
+
+    @Test
+    fun imageCoordinateUtils_mapsLetterboxedImageCoordinatesAccurately() {
+        // 100x200 portrait image inside a 400x200 container -> drawn in x=[150..250], y=[0..200]
+        val outOfBoundsTap = ImageCoordinateUtils.containerOffsetToNormalizedImage(
+            offset = Offset(50f, 100f),
+            containerWidth = 400f,
+            containerHeight = 200f,
+            imageWidth = 100,
+            imageHeight = 200
+        )
+        assertThat(outOfBoundsTap).isNull()
+
+        val centerTap = ImageCoordinateUtils.containerOffsetToNormalizedImage(
+            offset = Offset(200f, 100f),
+            containerWidth = 400f,
+            containerHeight = 200f,
+            imageWidth = 100,
+            imageHeight = 200
+        )
+        assertThat(centerTap).isNotNull()
+        assertThat(centerTap!!.first).isWithin(0.001f).of(0.5f)
+        assertThat(centerTap.second).isWithin(0.001f).of(0.5f)
+
+        val roundTrip = ImageCoordinateUtils.normalizedImageToContainerOffset(
+            nx = 0.5f,
+            ny = 0.5f,
+            containerWidth = 400f,
+            containerHeight = 200f,
+            imageWidth = 100,
+            imageHeight = 200
+        )
+        assertThat(roundTrip.x).isWithin(0.1f).of(200f)
+        assertThat(roundTrip.y).isWithin(0.1f).of(100f)
     }
 
     @Test
@@ -66,22 +120,52 @@ class LuminaEngineRobolectricTest {
     }
 
     @Test
-    fun photoEditor_isNonDestructiveAndAppliesMonochromeFilter() = runBlocking {
+    fun photoEditor_isNonDestructiveAndAppliesMonochromeFilterAndRetouch() = runBlocking {
         val source = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply {
             eraseColor(Color.rgb(220, 40, 20))
         }
-        val adj = EditorAdjustments(activeFilterId = "bw_classic", activeFilterIntensity = 1.0f)
+        val adj = EditorAdjustments(
+            activeFilterId = "bw_classic",
+            activeFilterIntensity = 1.0f,
+            rgbCurveMidY = 0.58f,
+            spotRetouches = listOf(SpotRetouchAction(0.5f, 0.5f, 0.1f, isRedEye = true)),
+            localMasks = listOf(LocalMaskAdjustment("m1", isRadial = true, exposure = 0.2f, saturation = 0.1f))
+        )
         val edited = PhotoEditorEngine.renderEditedBitmap(source, adj, FilterLibrary.builtInFilters)
 
-        // Original remains red
         val origPixel = source.getPixel(32, 32)
         assertThat(Color.red(origPixel)).isGreaterThan(Color.blue(origPixel) + 100)
 
-        // Edited pixel is monochrome (R == G == B within rounding)
         val edPixel = edited.getPixel(32, 32)
         assertThat(kotlin.math.abs(Color.red(edPixel) - Color.blue(edPixel))).isAtMost(3)
         source.recycle()
         edited.recycle()
+    }
+
+    @Test
+    fun editorViewModel_sliderCheckpointSupportsUndoAndRedo() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = Room.inMemoryDatabaseBuilder(app, LuminaDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val repo = MediaRepository(app, db)
+        val vm = EditorViewModel(app, repo)
+
+        // Simulate slider drag (multiple pushUndo=false updates, then commit)
+        vm.updateAdjustments(pushUndo = false) { it.copy(exposure = 0.4f) }
+        vm.updateAdjustments(pushUndo = false) { it.copy(exposure = 0.9f) }
+        vm.commitSliderUndoCheckpoint()
+
+        assertThat(vm.uiState.value.adjustments.exposure).isWithin(0.001f).of(0.9f)
+        assertThat(vm.uiState.value.undoStack).hasSize(1)
+
+        vm.undo()
+        assertThat(vm.uiState.value.adjustments.exposure).isWithin(0.001f).of(0f)
+
+        vm.redo()
+        assertThat(vm.uiState.value.adjustments.exposure).isWithin(0.001f).of(0.9f)
+
+        db.close()
     }
 
     @Test
@@ -96,6 +180,9 @@ class LuminaEngineRobolectricTest {
         assertThat(upscaled.width).isEqualTo(96)
         assertThat(upscaled.height).isEqualTo(96)
 
+        val autoEnhanced = LocalAiImageEngines.applyLocalAutoEnhance(frame1, presetMultiplier = 1.0f, intensity = 1.0f)
+        assertThat(autoEnhanced.width).isEqualTo(48)
+
         val inpainted = LocalAiImageEngines.applyLocalPatchInpaint(frame1, listOf(0.5f to 0.5f))
         assertThat(inpainted.width).isEqualTo(48)
 
@@ -103,6 +190,7 @@ class LuminaEngineRobolectricTest {
         frame2.recycle()
         stacked.recycle()
         upscaled.recycle()
+        autoEnhanced.recycle()
         inpainted.recycle()
     }
 
@@ -130,5 +218,311 @@ class LuminaEngineRobolectricTest {
         assertThat(records.first().id).isEqualTo(id)
         assertThat(records.first().captureMode).isEqualTo("PRO")
         db.close()
+    }
+
+    @Test
+    fun exifMetadataHelper_writesAndReadsCustomCaptureTelemetry() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val file = java.io.File(context.cacheDir, "exif_test_${System.currentTimeMillis()}.jpg")
+        val bmp = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.DKGRAY) }
+        file.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+        bmp.recycle()
+
+        ExifMetadataHelper.writeCustomExif(
+            filePath = file.absolutePath,
+            iso = 640,
+            exposureTimeNs = 1_000_000_000L / 125L,
+            aperture = 1.8f,
+            focalLengthMm = 26f,
+            whiteBalanceManual = true,
+            flashFired = true
+        )
+
+        val parsed = ExifMetadataHelper.readExif(context, android.net.Uri.fromFile(file))
+        assertThat(parsed.iso).isEqualTo("ISO 640")
+        assertThat(parsed.aperture).contains("1.8")
+        assertThat(parsed.focalLength).contains("26")
+        assertThat(parsed.whiteBalance).isEqualTo("Manual")
+        assertThat(parsed.flashUsed).isEqualTo("Disparado")
+        file.delete()
+        Unit
+    }
+
+    @Test
+    fun storageManager_mapsRawFormatsToHonestLosslessOrCompanionFormats() {
+        assertThat(StorageManager.resolveEffectiveFormat(OutputImageFormat.DNG)).isEqualTo(OutputImageFormat.PNG)
+        assertThat(StorageManager.resolveEffectiveFormat(OutputImageFormat.RAW_PLUS_JPEG)).isEqualTo(OutputImageFormat.JPEG)
+        assertThat(StorageManager.resolveEffectiveFormat(OutputImageFormat.WEBP)).isEqualTo(OutputImageFormat.WEBP)
+    }
+
+    @Test
+    fun mediaRepository_seedsStarterProfilesWithValidProManualJson() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = Room.inMemoryDatabaseBuilder(app, LuminaDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val repo = MediaRepository(app, db)
+        repo.ensureDefaultProfiles()
+        val profiles = repo.profiles.first()
+        assertThat(profiles).hasSize(3)
+
+        val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+        val adapter = moshi.adapter(ProManualSettings::class.java)
+        val nightProfile = profiles.first { it.name.contains("Nocturno") }
+        val restoredPro = adapter.fromJson(nightProfile.proSettingsJson)
+        assertThat(restoredPro).isNotNull()
+        assertThat(restoredPro!!.autoIso).isFalse()
+        assertThat(restoredPro.whiteBalancePreset).isEqualTo(WhiteBalancePreset.CUSTOM)
+        db.close()
+    }
+
+    @Test
+    fun photoEditor_localMaskClarityModifiesPixelsAndApplyExternalPresetUpdatesState() = runBlocking {
+        val source = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+        for (y in 0 until 64) {
+            for (x in 0 until 64) {
+                val v = if ((x + y) % 2 == 0) 180 else 100
+                source.setPixel(x, y, Color.rgb(v, v, v))
+            }
+        }
+        val adj = EditorAdjustments(
+            localMasks = listOf(
+                LocalMaskAdjustment(
+                    id = "clarity_mask",
+                    isRadial = true,
+                    centerX = 0.5f,
+                    centerY = 0.5f,
+                    radius = 0.45f,
+                    exposure = 0f,
+                    saturation = 0f,
+                    clarity = 0.85f
+                )
+            )
+        )
+        val out = PhotoEditorEngine.renderEditedBitmap(source, adj, FilterLibrary.builtInFilters)
+        assertThat(out.getPixel(32, 32)).isNotEqualTo(source.getPixel(32, 32))
+        source.recycle()
+        out.recycle()
+
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = Room.inMemoryDatabaseBuilder(app, LuminaDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val vm = EditorViewModel(app, MediaRepository(app, db))
+        vm.applyExternalPreset(
+            EditorAdjustments(exposure = 0.35f, contrast = 1.2f, sharpness = 0.4f),
+            "Gemini preset aplicado"
+        )
+        assertThat(vm.uiState.value.adjustments.exposure).isWithin(0.001f).of(0.35f)
+        assertThat(vm.uiState.value.statusMessage).isEqualTo("Gemini preset aplicado")
+        db.close()
+    }
+
+    @Test
+    fun resolutionAndAspectScaling_enforcesRealLowVsHighPixelDimensions() {
+        val curated = com.example.camera.HardwareCapabilityInspector.curatePhotoResolutions(
+            listOf(android.util.Size(4000, 3000))
+        )
+        assertThat(curated.map { maxOf(it.width, it.height) }).containsAtLeast(4000, 2560, 1920, 1280, 640)
+
+        val largePhoto = Bitmap.createBitmap(2400, 1800, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.CYAN)
+        }
+        val lowRes = com.example.camera.CameraViewModel.enforceResolutionAndAspect(
+            bitmap = largePhoto,
+            selectedResolution = android.util.Size(640, 480),
+            aspectRatio = com.example.domain.model.AspectRatioOption.RATIO_4_3
+        )
+        assertThat(lowRes.width).isEqualTo(640)
+        assertThat(lowRes.height).isEqualTo(480)
+
+        val squareCrop = com.example.camera.CameraViewModel.enforceResolutionAndAspect(
+            bitmap = largePhoto,
+            selectedResolution = android.util.Size(1280, 960),
+            aspectRatio = com.example.domain.model.AspectRatioOption.RATIO_1_1
+        )
+        assertThat(squareCrop.width).isEqualTo(squareCrop.height)
+        assertThat(squareCrop.width).isAtMost(1280)
+
+        val wideCrop = com.example.camera.CameraViewModel.enforceResolutionAndAspect(
+            bitmap = largePhoto,
+            selectedResolution = android.util.Size(1920, 1440),
+            aspectRatio = com.example.domain.model.AspectRatioOption.RATIO_16_9
+        )
+        assertThat(wideCrop.width.toFloat() / wideCrop.height.toFloat()).isWithin(0.05f).of(16f / 9f)
+
+        largePhoto.recycle()
+        lowRes.recycle()
+        squareCrop.recycle()
+        wideCrop.recycle()
+    }
+
+    @Test
+    fun videoQualityOptions_exposeDistinctResolutionAndBitrateTiers() {
+        val tiers = com.example.domain.model.VideoQualityOption.entries
+        assertThat(tiers.map { it.suggestedBitrateMbps }).isInStrictOrder()
+        assertThat(com.example.domain.model.VideoQualityOption.SD.width).isEqualTo(720)
+        assertThat(com.example.domain.model.VideoQualityOption.UHD.width).isEqualTo(3840)
+    }
+
+    @Test
+    fun settingsAndPreferences_persistAndResetToIosDefaultsCleanly() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = com.example.data.local.preferences.LuminaPreferencesRepository(context)
+
+        assertThat(StorageManager.resolveEffectiveFormat(OutputImageFormat.HEIF)).isEqualTo(OutputImageFormat.WEBP)
+
+        repo.updateSettings {
+            it.copy(
+                volumeButtonAction = com.example.domain.model.VolumeButtonAction.ZOOM,
+                burstMaxShots = 24,
+                telemetryWatermark = true,
+                videoMaxClipSeconds = 60,
+                hapticFeedbackEnabled = false,
+                accentPreset = com.example.ui.theme.AccentPreset.IOS_BLUE
+            )
+        }
+        val modified = repo.settingsFlow.first()
+        assertThat(modified.volumeButtonAction).isEqualTo(com.example.domain.model.VolumeButtonAction.ZOOM)
+        assertThat(modified.burstMaxShots).isEqualTo(24)
+        assertThat(modified.telemetryWatermark).isTrue()
+        assertThat(modified.videoMaxClipSeconds).isEqualTo(60)
+        assertThat(modified.hapticFeedbackEnabled).isFalse()
+        assertThat(modified.accentPreset).isEqualTo(com.example.ui.theme.AccentPreset.IOS_BLUE)
+
+        repo.resetToDefaults()
+        val restored = repo.settingsFlow.first()
+        assertThat(restored.volumeButtonAction).isEqualTo(com.example.domain.model.VolumeButtonAction.SHUTTER)
+        assertThat(restored.burstMaxShots).isEqualTo(8)
+        assertThat(restored.telemetryWatermark).isFalse()
+        assertThat(restored.videoMaxClipSeconds).isEqualTo(0)
+        assertThat(restored.hapticFeedbackEnabled).isTrue()
+        assertThat(restored.accentPreset).isEqualTo(com.example.ui.theme.AccentPreset.TITANIUM_GOLD)
+    }
+
+    @Test
+    fun panoramaFullAspect_preservesWideStitchedProportions() = runBlocking {
+        val strips = listOf(
+            Bitmap.createBitmap(120, 100, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) },
+            Bitmap.createBitmap(120, 100, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.GREEN) },
+            Bitmap.createBitmap(120, 100, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }
+        )
+        val stitched = ComputationalProcessor.stitchHorizontalPanorama(strips)
+        strips.forEach { it.recycle() }
+        assertThat(stitched.width).isGreaterThan(stitched.height * 2)
+
+        val preserved = com.example.camera.CameraViewModel.enforceResolutionAndAspect(
+            bitmap = stitched,
+            selectedResolution = null,
+            aspectRatio = com.example.domain.model.AspectRatioOption.FULL
+        )
+        assertThat(preserved.width).isEqualTo(stitched.width)
+        assertThat(preserved.height).isEqualTo(stitched.height)
+        if (!stitched.isRecycled) stitched.recycle()
+    }
+
+    @Test
+    fun editorViewModel_resetToOriginalClearsAdjustmentsAndPreservesSource() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = Room.inMemoryDatabaseBuilder(app, LuminaDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val repo = MediaRepository(app, db)
+        val vm = EditorViewModel(app, repo)
+        val bmp = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.GRAY) }
+        val origUri = StorageManager.saveBitmapNonDestructiveOriginal(app, bmp, "TEST_ORIG")
+        val editedUri = StorageManager.saveBitmapNonDestructiveOriginal(app, bmp, "TEST_EDIT")
+        bmp.recycle()
+
+        // Seed saved edit history for origUri so resetToOriginal must ignore it when restoring original
+        repo.saveEditHistory(origUri.toString(), origUri.toString(), "{\"exposure\":0.75}", "Old Edit")
+
+        vm.loadImage(editedUri, origUri)
+        val deadline = System.currentTimeMillis() + 3000L
+        while (vm.uiState.value.previewSourceBitmap == null && System.currentTimeMillis() < deadline) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            kotlinx.coroutines.delay(25)
+        }
+        assertThat(vm.uiState.value.previewSourceBitmap).isNotNull()
+
+        vm.updateAdjustments { it.copy(exposure = 0.7f, contrast = 1.3f) }
+        vm.resetToOriginal()
+
+        val resetDeadline = System.currentTimeMillis() + 3000L
+        while (vm.uiState.value.statusMessage != "Original restaurado" && System.currentTimeMillis() < resetDeadline) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            kotlinx.coroutines.delay(25)
+        }
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        assertThat(vm.uiState.value.adjustments).isEqualTo(EditorAdjustments())
+        assertThat(vm.uiState.value.statusMessage).isEqualTo("Original restaurado")
+        assertThat(vm.uiState.value.previewSourceBitmap).isNotNull()
+        db.close()
+    }
+
+    @Test
+    fun editorViewModel_copyAndPasteRecipePreservesGeometryAndTransfersGrade() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = Room.inMemoryDatabaseBuilder(app, LuminaDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val repo = MediaRepository(app, db)
+        val vm = EditorViewModel(app, repo)
+
+        vm.updateAdjustments {
+            it.copy(
+                exposure = 0.55f,
+                contrast = 1.25f,
+                saturation = 1.15f,
+                activeFilterId = "cin_teal_orange",
+                rotation90Steps = 1
+            )
+        }
+        vm.copyCurrentAdjustments()
+        assertThat(vm.uiState.value.hasCopiedRecipe).isTrue()
+
+        // Change to different geometry (2x 90-degree rotation) and paste grade
+        vm.updateAdjustments { EditorAdjustments(rotation90Steps = 2, flipHorizontal = true) }
+        vm.pasteCopiedAdjustments()
+
+        val pasted = vm.uiState.value.adjustments
+        assertThat(pasted.exposure).isWithin(0.001f).of(0.55f)
+        assertThat(pasted.contrast).isWithin(0.001f).of(1.25f)
+        assertThat(pasted.activeFilterId).isEqualTo("cin_teal_orange")
+        assertThat(pasted.rotation90Steps).isEqualTo(2)
+        assertThat(pasted.flipHorizontal).isTrue()
+        db.close()
+    }
+
+    @Test
+    fun themePresets_includeExpandedIosPalettesAndCenteredCropWorks() = runBlocking {
+        assertThat(com.example.ui.theme.AccentPreset.entries.map { it.name }).containsAtLeast(
+            "TITANIUM_GOLD",
+            "IOS_BLUE",
+            "ALPINE_TEAL",
+            "CUPERTINO_CORAL",
+            "LEICA_CRIMSON",
+            "SILVER_MONO"
+        )
+
+        val src = Bitmap.createBitmap(120, 90, Bitmap.Config.ARGB_8888)
+        for (y in 0 until 90) {
+            for (x in 0 until 120) {
+                val color = if (y < 10) Color.RED else Color.BLUE
+                src.setPixel(x, y, color)
+            }
+        }
+        // Cropping 16:9 from 120x90 -> cw=120, ch=68 -> centered crop starts at y=11 (all BLUE, excludes top RED border)
+        val cropped = PhotoEditorEngine.renderEditedBitmap(
+            source = src,
+            adjustments = EditorAdjustments(cropAspectRatio = 16f / 9f),
+            availableFilters = FilterLibrary.builtInFilters
+        )
+        assertThat(cropped.width).isEqualTo(120)
+        assertThat(cropped.height).isIn(67..68)
+        assertThat(cropped.getPixel(60, 0)).isEqualTo(Color.BLUE)
+        src.recycle()
+        cropped.recycle()
     }
 }

@@ -105,22 +105,54 @@ object StorageManager {
         Uri.fromFile(file)
     }
 
+    data class SavedImageResult(
+        val uri: Uri,
+        val sizeBytes: Long,
+        val effectiveFormat: OutputImageFormat,
+        val losslessMasterUri: Uri? = null
+    )
+
+    fun resolveEffectiveFormat(format: OutputImageFormat): OutputImageFormat = when {
+        format == OutputImageFormat.HEIF -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) OutputImageFormat.WEBP else OutputImageFormat.JPEG
+        format == OutputImageFormat.DNG -> OutputImageFormat.PNG
+        format == OutputImageFormat.RAW_PLUS_JPEG -> OutputImageFormat.JPEG
+        else -> format
+    }
+
     suspend fun saveBitmapToGalleryAndLocal(
         context: Context,
         bitmap: Bitmap,
         format: OutputImageFormat,
         quality: Int = 95,
         folderName: String = "LuminaPro",
-        filePrefix: String = "LUM"
-    ): Result<Pair<Uri, Long>> = withContext(Dispatchers.IO) {
+        filePrefix: String = "LUM",
+        exifMetadata: ExifWriteMetadata? = null
+    ): Result<Pair<Uri, Long>> = saveBitmapWithMetadata(
+        context = context,
+        bitmap = bitmap,
+        format = format,
+        quality = quality,
+        folderName = folderName,
+        filePrefix = filePrefix,
+        exifMetadata = exifMetadata
+    ).map { it.uri to it.sizeBytes }
+
+    suspend fun saveBitmapWithMetadata(
+        context: Context,
+        bitmap: Bitmap,
+        format: OutputImageFormat,
+        quality: Int = 95,
+        folderName: String = "LuminaPro",
+        filePrefix: String = "LUM",
+        exifMetadata: ExifWriteMetadata? = null
+    ): Result<SavedImageResult> = withContext(Dispatchers.IO) {
         runCatching {
-            val effectiveFormat = if (format == OutputImageFormat.HEIF && Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-                OutputImageFormat.JPEG
-            } else if (format == OutputImageFormat.DNG || format == OutputImageFormat.RAW_PLUS_JPEG) {
-                OutputImageFormat.JPEG
-            } else {
-                format
-            }
+            val effectiveFormat = resolveEffectiveFormat(format)
+
+            // When user requests RAW + JPEG, also preserve an uncompressed PNG archival copy
+            val losslessMasterUri = if (format == OutputImageFormat.RAW_PLUS_JPEG) {
+                saveBitmapNonDestructiveOriginal(context, bitmap, prefix = "${filePrefix}_MASTER")
+            } else null
 
             val fileName = "${filePrefix}_${timestampFormat.format(Date())}.${effectiveFormat.extension}"
             val compressFormat = when (effectiveFormat) {
@@ -139,6 +171,21 @@ object StorageManager {
             FileOutputStream(localFile).use { out ->
                 bitmap.compress(compressFormat, quality.coerceIn(50, 100), out)
             }
+
+            // Stamp EXIF metadata before MediaStore publish so system gallery & Lumina inspector read full telemetry
+            if (effectiveFormat != OutputImageFormat.PNG) {
+                val meta = exifMetadata ?: ExifWriteMetadata()
+                ExifMetadataHelper.writeCustomExif(
+                    filePath = localFile.absolutePath,
+                    iso = meta.iso,
+                    exposureTimeNs = meta.exposureTimeNs,
+                    aperture = meta.aperture,
+                    focalLengthMm = meta.focalLengthMm,
+                    whiteBalanceManual = meta.whiteBalanceManual,
+                    flashFired = meta.flashFired
+                )
+            }
+
             val sizeBytes = localFile.length()
 
             // Also publish to public MediaStore Pictures/folderName so system gallery sees it
@@ -150,7 +197,12 @@ object StorageManager {
                 folderName = folderName
             )
 
-            (mediaStoreUri ?: Uri.fromFile(localFile)) to sizeBytes
+            SavedImageResult(
+                uri = mediaStoreUri ?: Uri.fromFile(localFile),
+                sizeBytes = sizeBytes,
+                effectiveFormat = effectiveFormat,
+                losslessMasterUri = losslessMasterUri
+            )
         }
     }
 

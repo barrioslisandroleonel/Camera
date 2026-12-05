@@ -2,15 +2,16 @@ package com.example.ai_deblur
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import com.example.domain.model.EditorAdjustments
+import com.example.editor.PhotoEditorEngine
+import com.example.filters.FilterLibrary
 import com.example.image_processing.ComputationalProcessor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.pow
 import kotlin.math.roundToInt
-import kotlin.math.sqrt
 
 object LocalAiImageEngines {
 
@@ -22,13 +23,15 @@ object LocalAiImageEngines {
 
     fun analyzeLocalBlur(bitmap: Bitmap): BlurDiagnosticMetrics {
         val sample = if (max(bitmap.width, bitmap.height) > 512) {
-            Bitmap.createScaledBitmap(bitmap, 320, (bitmap.height * 320f / bitmap.width).roundToInt().coerceAtLeast(32), true)
+            val aspectH = (bitmap.height * 320f / bitmap.width.coerceAtLeast(1)).roundToInt().coerceAtLeast(32)
+            Bitmap.createScaledBitmap(bitmap, 320, aspectH, true)
         } else bitmap
 
         val w = sample.width
         val h = sample.height
         val px = IntArray(w * h)
         sample.getPixels(px, 0, w, 0, 0, w, h)
+        if (sample !== bitmap && !sample.isRecycled) sample.recycle()
 
         var gradXSum = 0L
         var gradYSum = 0L
@@ -43,7 +46,6 @@ object LocalAiImageEngines {
                 count++
             }
         }
-        if (sample !== bitmap) sample.recycle()
 
         val meanGrad = if (count > 0) ((gradXSum + gradYSum).toFloat() / (count * 2f)) else 20f
         val severity = (1f - (meanGrad / 22f)).coerceIn(0f, 1f)
@@ -60,6 +62,63 @@ object LocalAiImageEngines {
         )
     }
 
+    /**
+     * Local offline smart auto-enhance using real scene luminance/contrast stats + tone mapping.
+     */
+    suspend fun applyLocalAutoEnhance(
+        source: Bitmap,
+        presetMultiplier: Float,
+        intensity: Float
+    ): Bitmap = withContext(Dispatchers.Default) {
+        val w = source.width
+        val h = source.height
+        val stepX = (w / 64).coerceAtLeast(1)
+        val stepY = (h / 64).coerceAtLeast(1)
+        val px = IntArray(w * h)
+        source.getPixels(px, 0, w, 0, 0, w, h)
+
+        var lumaSum = 0f
+        var lumaSqSum = 0f
+        var satSum = 0f
+        var samples = 0
+        for (y in 0 until h step stepY) {
+            for (x in 0 until w step stepX) {
+                val p = px[y * w + x]
+                val r = ((p shr 16) and 0xFF) / 255f
+                val g = ((p shr 8) and 0xFF) / 255f
+                val b = (p and 0xFF) / 255f
+                val lum = 0.299f * r + 0.587f * g + 0.114f * b
+                val mx = max(r, max(g, b))
+                val mn = min(r, min(g, b))
+                lumaSum += lum
+                lumaSqSum += lum * lum
+                satSum += if (mx > 0f) (mx - mn) / mx else 0f
+                samples++
+            }
+        }
+        val avgLuma = if (samples > 0) lumaSum / samples else 0.5f
+        val avgSat = if (samples > 0) satSum / samples else 0.35f
+        val variance = if (samples > 0) (lumaSqSum / samples - avgLuma * avgLuma).coerceAtLeast(0f) else 0.04f
+
+        val mult = (presetMultiplier * intensity).coerceIn(0.15f, 1.8f)
+        val exposureFix = ((0.48f - avgLuma) * 0.9f * mult).coerceIn(-0.6f, 0.7f)
+        val contrastFix = (1f + (if (variance < 0.035f) 0.16f else 0.08f) * mult).coerceIn(0.85f, 1.35f)
+        val satFix = (1f + (if (avgSat < 0.32f) 0.18f else 0.08f) * mult).coerceIn(0.85f, 1.35f)
+
+        val adj = EditorAdjustments(
+            exposure = exposureFix,
+            contrast = contrastFix,
+            saturation = satFix,
+            shadows = (0.18f * mult).coerceIn(0f, 0.45f),
+            highlights = (-0.12f * mult).coerceIn(-0.45f, 0f),
+            sharpness = (0.22f * intensity).coerceIn(0f, 0.55f),
+            noiseReduction = (0.12f * intensity).coerceIn(0f, 0.4f),
+            activeFilterId = "nat_natural",
+            activeFilterIntensity = (0.25f * intensity).coerceIn(0f, 0.6f)
+        )
+        PhotoEditorEngine.renderEditedBitmap(source, adj, FilterLibrary.builtInFilters)
+    }
+
     suspend fun applyLocalDeblurPro(
         source: Bitmap,
         recoveryStrength: Float,
@@ -73,18 +132,22 @@ object LocalAiImageEngines {
             source.copy(Bitmap.Config.ARGB_8888, true)
         }
 
-        // Multi-scale unsharp / edge recovery without severe haloing
-        val pass1 = ComputationalProcessor.applyUnsharpMask(working, (recoveryStrength * 0.85f + sharpness * 0.45f).coerceIn(0f, 1.3f))
-        if (working !== source) working.recycle()
+        val pass1 = ComputationalProcessor.applyUnsharpMask(
+            working,
+            (recoveryStrength * 0.85f + sharpness * 0.45f).coerceIn(0f, 1.3f)
+        )
+        if (pass1 !== working && working !== source && !working.isRecycled) working.recycle()
         working = pass1
 
         if (texturePreserve > 0.2f) {
-            working = ComputationalProcessor.applyLocalToneMapping(
+            val toned = ComputationalProcessor.applyLocalToneMapping(
                 working,
                 shadowLift = 0.06f,
                 highlightCompress = 0.08f,
                 localContrast = texturePreserve * 0.14f
             )
+            if (toned !== working && working !== source && !working.isRecycled) working.recycle()
+            working = toned
         }
         working
     }
@@ -95,11 +158,16 @@ object LocalAiImageEngines {
         detailEnhance: Float,
         maxAllowedDim: Int = 4096
     ): Bitmap = withContext(Dispatchers.Default) {
-        val targetW = (source.width * scaleFactor).coerceAtMost(maxAllowedDim)
-        val targetH = (source.height * scaleFactor).coerceAtMost(maxAllowedDim)
+        val scaleW = source.width * scaleFactor
+        val scaleH = source.height * scaleFactor
+        val ratio = if (max(scaleW, scaleH) > maxAllowedDim) {
+            maxAllowedDim.toFloat() / max(scaleW, scaleH).toFloat()
+        } else 1f
+        val targetW = (scaleW * ratio).roundToInt().coerceAtLeast(source.width)
+        val targetH = (scaleH * ratio).roundToInt().coerceAtLeast(source.height)
         val upscaled = Bitmap.createScaledBitmap(source, targetW, targetH, true)
         val refined = ComputationalProcessor.applyUnsharpMask(upscaled, detailEnhance.coerceIn(0.15f, 0.9f))
-        if (refined !== upscaled) upscaled.recycle()
+        if (refined !== upscaled && !upscaled.isRecycled) upscaled.recycle()
         refined
     }
 
@@ -117,22 +185,28 @@ object LocalAiImageEngines {
         colorizeIfBw: Boolean
     ): Bitmap = withContext(Dispatchers.Default) {
         var restored = ComputationalProcessor.applyFastChromaDenoise(source, 0.35f)
-        restored = ComputationalProcessor.applyLocalToneMapping(
+        val toned = ComputationalProcessor.applyLocalToneMapping(
             restored,
             shadowLift = 0.22f,
             highlightCompress = 0.18f,
             localContrast = 0.22f
         )
+        if (toned !== restored && restored !== source && !restored.isRecycled) restored.recycle()
+        restored = toned
+
         if (colorizeIfBw) {
-            // Warm sepia-natural tonal lift locally; full colorization uses Gemini when online
-            restored = ComputationalProcessor.applyColorMatrix(
+            val warmed = ComputationalProcessor.applyColorMatrix(
                 restored,
                 saturation = 1.25f,
                 contrast = 1.06f,
                 warmth = 0.12f
             )
+            if (warmed !== restored && restored !== source && !restored.isRecycled) restored.recycle()
+            restored = warmed
         }
-        ComputationalProcessor.applyUnsharpMask(restored, 0.28f)
+        val finalOut = ComputationalProcessor.applyUnsharpMask(restored, 0.28f)
+        if (finalOut !== restored && restored !== source && !restored.isRecycled) restored.recycle()
+        finalOut
     }
 
     suspend fun applyLocalPatchInpaint(

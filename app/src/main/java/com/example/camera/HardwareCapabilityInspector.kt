@@ -5,8 +5,6 @@ import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
-import android.media.CamcorderProfile
-import android.media.EncoderProfiles
 import android.media.MediaRecorder
 import android.os.Build
 import android.util.Range
@@ -15,17 +13,16 @@ import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.DynamicRange
 import androidx.camera.extensions.ExtensionMode
 import androidx.camera.extensions.ExtensionsManager
-import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.camera.video.ExperimentalHighSpeedVideo
 import androidx.camera.video.Quality
-import androidx.camera.video.QualitySelector
 import androidx.camera.video.Recorder
 import com.example.domain.model.CameraLensInfo
 import com.example.domain.model.HardwareCapabilities
 import com.example.domain.model.VideoQualityOption
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 object HardwareCapabilityInspector {
 
@@ -107,10 +104,7 @@ object HardwareCapabilityInspector {
         return lenses
     }
 
-    @OptIn(
-        ExperimentalCamera2Interop::class,
-        ExperimentalHighSpeedVideo::class
-    )
+    @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
     fun inspectCameraCapabilities(
         context: Context,
         cameraInfo: CameraInfo,
@@ -158,11 +152,8 @@ object HardwareCapabilityInspector {
         val supportsEis = videoStabModes.any { it != CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF }
 
         val streamMap = chars?.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-        val jpegSizes: List<Size> = streamMap?.getOutputSizes(ImageFormat.JPEG)
-            ?.sortedByDescending { it.width * it.height }
-            ?.distinctBy { "${it.width}x${it.height}" }
-            ?.take(8)
-            ?: emptyList()
+        val rawJpegSizes: List<Size> = streamMap?.getOutputSizes(ImageFormat.JPEG)?.toList().orEmpty()
+        val jpegSizes = curatePhotoResolutions(rawJpegSizes)
 
         val expState = cameraInfo.exposureState
         val evRange = expState.exposureCompensationRange
@@ -172,35 +163,35 @@ object HardwareCapabilityInspector {
         val minZoom = zoomState?.minZoomRatio ?: 1f
         val maxZoom = zoomState?.maxZoomRatio ?: 1f
 
-        val hasStandardProfiles = hasSupportedStandardEncoderProfiles(cameraId)
-        val supportedQualitiesRaw = if (hasStandardProfiles) {
-            runCatching {
-                Recorder.getVideoCapabilities(cameraInfo)
-                    .getSupportedQualities(androidx.camera.core.DynamicRange.SDR)
-            }.getOrDefault(emptyList())
-        } else {
-            emptyList()
-        }
         val mediaRecorderSizes = runCatching {
             streamMap?.getOutputSizes(MediaRecorder::class.java)?.toList().orEmpty()
         }.getOrDefault(emptyList())
 
-        val mappedQualities = if (supportedQualitiesRaw.isNotEmpty()) {
-            buildList {
-                if (supportedQualitiesRaw.contains(Quality.UHD)) add(VideoQualityOption.UHD)
-                if (supportedQualitiesRaw.contains(Quality.FHD)) add(VideoQualityOption.FHD)
-                if (supportedQualitiesRaw.contains(Quality.HD)) add(VideoQualityOption.HD)
-                if (supportedQualitiesRaw.contains(Quality.SD)) add(VideoQualityOption.SD)
-            }
+        val recorderQualities = if (mediaRecorderSizes.any { maxOf(it.width, it.height) >= 720 && minOf(it.width, it.height) >= 480 }) {
+            runCatching {
+                val videoCaps = Recorder.getVideoCapabilities(
+                    cameraInfo,
+                    Recorder.VIDEO_CAPABILITIES_SOURCE_CODEC_CAPABILITIES
+                )
+                videoCaps.getSupportedQualities(DynamicRange.SDR).mapNotNull { q ->
+                    when (q) {
+                        Quality.UHD -> VideoQualityOption.UHD
+                        Quality.FHD -> VideoQualityOption.FHD
+                        Quality.HD -> VideoQualityOption.HD
+                        Quality.SD -> VideoQualityOption.SD
+                        else -> null
+                    }
+                }
+            }.getOrDefault(emptyList())
+        } else emptyList()
+
+        val mappedQualities = if (recorderQualities.isNotEmpty()) {
+            recorderQualities.sortedByDescending { it.width * it.height }
         } else {
             inferVideoQualitiesFromSizes(mediaRecorderSizes)
-        }.ifEmpty { listOf(VideoQualityOption.FHD, VideoQualityOption.HD) }
-
-        val highSpeedCaps = if (hasSupportedHighSpeedEncoderProfiles(cameraId, chars)) {
-            runCatching { Recorder.getHighSpeedVideoCapabilities(cameraInfo) }.getOrNull()
-        } else {
-            null
+                .ifEmpty { listOf(VideoQualityOption.FHD, VideoQualityOption.HD, VideoQualityOption.SD) }
         }
+
         val fpsList = buildList {
             add(24)
             add(25)
@@ -208,7 +199,7 @@ object HardwareCapabilityInspector {
             // Check AE target FPS ranges for 60fps
             val aeFpsRanges: Array<Range<Int>> = chars?.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: emptyArray()
             if (aeFpsRanges.any { it.upper >= 60 }) add(60)
-            if (highSpeedCaps != null && highSpeedCaps.getSupportedQualities(androidx.camera.core.DynamicRange.SDR).isNotEmpty()) {
+            if (supportsHighSpeed120Fps(chars)) {
                 add(120)
             }
         }
@@ -249,69 +240,55 @@ object HardwareCapabilityInspector {
         )
     }
 
-    @Suppress("DEPRECATION")
-    fun hasSupportedStandardEncoderProfiles(cameraId: String): Boolean {
-        val qualities = intArrayOf(
-            CamcorderProfile.QUALITY_2160P,
-            CamcorderProfile.QUALITY_1080P,
-            CamcorderProfile.QUALITY_720P,
-            CamcorderProfile.QUALITY_480P
-        )
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            qualities.any { q ->
-                runCatching {
-                    val profiles = CamcorderProfile.getAll(cameraId, q)?.videoProfiles ?: return@runCatching false
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        profiles.any {
-                            it.width > 0 && it.height > 0 &&
-                                it.hdrFormat == EncoderProfiles.VideoProfile.HDR_NONE
-                        }
-                    } else {
-                        profiles.any { it.width > 0 && it.height > 0 }
-                    }
-                }.getOrDefault(false)
-            }
-        } else {
-            val intId = cameraId.toIntOrNull() ?: return false
-            qualities.any { q ->
-                runCatching { CamcorderProfile.hasProfile(intId, q) }.getOrDefault(false)
-            }
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    fun hasSupportedHighSpeedEncoderProfiles(cameraId: String, chars: CameraCharacteristics?): Boolean {
-        val caps = chars?.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf()
+    fun supportsHighSpeed120Fps(chars: CameraCharacteristics?): Boolean {
+        if (chars == null) return false
+        val caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf()
         if (!caps.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_CONSTRAINED_HIGH_SPEED_VIDEO)) {
             return false
         }
-        val hsQualities = intArrayOf(
-            CamcorderProfile.QUALITY_HIGH_SPEED_2160P,
-            CamcorderProfile.QUALITY_HIGH_SPEED_1080P,
-            CamcorderProfile.QUALITY_HIGH_SPEED_720P,
-            CamcorderProfile.QUALITY_HIGH_SPEED_480P
-        )
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            hsQualities.any { q ->
-                runCatching {
-                    CamcorderProfile.getAll(cameraId, q)?.videoProfiles?.isNotEmpty() == true
-                }.getOrDefault(false)
-            }
-        } else {
-            val intId = cameraId.toIntOrNull() ?: return false
-            hsQualities.any { q ->
-                runCatching { CamcorderProfile.hasProfile(intId, q) }.getOrDefault(false)
-            }
-        }
+        val streamMap = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return false
+        val hsRanges = runCatching { streamMap.highSpeedVideoFpsRanges }.getOrNull() ?: return false
+        return hsRanges.any { it.upper >= 120 }
     }
 
-    private fun inferVideoQualitiesFromSizes(sizes: List<Size>): List<VideoQualityOption> {
+    fun curatePhotoResolutions(rawSizes: List<Size>): List<Size> {
+        val sorted = rawSizes
+            .filter { it.width >= 320 && it.height >= 240 }
+            .sortedByDescending { it.width.toLong() * it.height.toLong() }
+            .distinctBy { "${it.width}x${it.height}" }
+
+        val maxSize = sorted.firstOrNull() ?: Size(4000, 3000)
+        val aspect = maxSize.width.toFloat() / maxSize.height.toFloat().coerceAtLeast(1f)
+        val result = mutableListOf<Size>()
+        result.add(maxSize)
+
+        // Include balanced tiers (High / Medium / Low / Compact) using real HAL sizes or aspect-matched scaled targets
+        val targetLongEdges = listOf(2560, 1920, 1280, 640)
+        for (targetW in targetLongEdges) {
+            if (maxOf(maxSize.width, maxSize.height) <= targetW + 160) continue
+            val closestReal = sorted.firstOrNull { sz ->
+                val longEdge = maxOf(sz.width, sz.height)
+                abs(longEdge - targetW) <= 220
+            }
+            val candidate = closestReal ?: run {
+                val w = targetW
+                val h = ((targetW / aspect).roundToInt()).coerceAtLeast(240)
+                Size(w, h)
+            }
+            if (result.none { maxOf(it.width, it.height) == maxOf(candidate.width, candidate.height) }) {
+                result.add(candidate)
+            }
+        }
+        return result.sortedByDescending { it.width.toLong() * it.height.toLong() }
+    }
+
+    fun inferVideoQualitiesFromSizes(sizes: List<Size>): List<VideoQualityOption> {
         if (sizes.isEmpty()) return listOf(VideoQualityOption.FHD, VideoQualityOption.HD, VideoQualityOption.SD)
         return buildList {
-            if (sizes.any { it.width >= 3840 && it.height >= 2160 }) add(VideoQualityOption.UHD)
-            if (sizes.any { it.width >= 1920 && it.height >= 1080 }) add(VideoQualityOption.FHD)
-            if (sizes.any { it.width >= 1280 && it.height >= 720 }) add(VideoQualityOption.HD)
-            if (sizes.any { it.width >= 640 && it.height >= 480 }) add(VideoQualityOption.SD)
+            if (sizes.any { maxOf(it.width, it.height) >= 3840 && minOf(it.width, it.height) >= 2160 }) add(VideoQualityOption.UHD)
+            if (sizes.any { maxOf(it.width, it.height) >= 1920 && minOf(it.width, it.height) >= 1080 }) add(VideoQualityOption.FHD)
+            if (sizes.any { maxOf(it.width, it.height) >= 1280 && minOf(it.width, it.height) >= 720 }) add(VideoQualityOption.HD)
+            if (sizes.any { maxOf(it.width, it.height) >= 640 && minOf(it.width, it.height) >= 480 }) add(VideoQualityOption.SD)
         }
     }
 

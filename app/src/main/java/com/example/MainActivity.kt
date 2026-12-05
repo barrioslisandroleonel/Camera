@@ -2,6 +2,7 @@ package com.example
 
 import android.app.Application
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -24,6 +25,17 @@ import com.example.navigation.LuminaNavShell
 import com.example.ui.theme.LuminaCameraTheme
 
 class MainActivity : ComponentActivity() {
+
+    private var volumeKeyConsumer: ((isVolumeUp: Boolean) -> Boolean)? = null
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            if (volumeKeyConsumer?.invoke(keyCode == KeyEvent.KEYCODE_VOLUME_UP) == true) {
+                return true
+            }
+        }
+        return super.onKeyDown(keyCode, event)
+    }
 
     @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -57,7 +69,8 @@ class MainActivity : ComponentActivity() {
                     cameraViewModel = cameraVm,
                     editorViewModel = editorVm,
                     aiStudioViewModel = aiStudioVm,
-                    gallerySettingsViewModel = gallerySettingsVm
+                    gallerySettingsViewModel = gallerySettingsVm,
+                    onRegisterVolumeHandler = { handler -> volumeKeyConsumer = handler }
                 )
             }
         }

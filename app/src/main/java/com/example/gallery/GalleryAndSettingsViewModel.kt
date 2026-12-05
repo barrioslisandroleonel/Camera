@@ -16,7 +16,10 @@ import com.example.data.repository.MediaRepository
 import com.example.domain.model.GalleryCategory
 import com.example.domain.model.GallerySortOrder
 import com.example.domain.model.MediaItemRecord
+import com.example.domain.model.ProManualSettings
 import com.example.domain.model.UserCameraProfile
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -43,6 +46,14 @@ class GalleryAndSettingsViewModel(
 ) : AndroidViewModel(application) {
 
     private val appContext = application.applicationContext
+    private val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+    private val proSettingsAdapter = moshi.adapter(ProManualSettings::class.java)
+
+    init {
+        viewModelScope.launch {
+            mediaRepo.ensureDefaultProfiles()
+        }
+    }
 
     private val _filterState = MutableStateFlow(GalleryFilterState())
     val filterState: StateFlow<GalleryFilterState> = _filterState.asStateFlow()
@@ -112,6 +123,23 @@ class GalleryAndSettingsViewModel(
         }
     }
 
+    fun selectAll(ids: List<Long>) {
+        _filterState.update { it.copy(selectedIds = ids.toSet()) }
+    }
+
+    fun toggleSelectedFavorite(items: List<MediaItemRecord>) {
+        val selectedIds = _filterState.value.selectedIds
+        if (selectedIds.isEmpty()) return
+        val selectedItems = items.filter { it.id in selectedIds }
+        val targetFav = selectedItems.any { !it.isFavorite }
+        viewModelScope.launch {
+            selectedItems.forEach { item ->
+                mediaRepo.toggleFavorite(item.id, targetFav)
+            }
+            clearSelection()
+        }
+    }
+
     fun clearSelection() = _filterState.update { it.copy(selectedIds = emptySet()) }
 
     fun inspectItem(item: MediaItemRecord?) {
@@ -131,7 +159,22 @@ class GalleryAndSettingsViewModel(
     }
 
     fun toggleFavorite(item: MediaItemRecord) {
-        viewModelScope.launch { mediaRepo.toggleFavorite(item.id, !item.isFavorite) }
+        val nextFav = !item.isFavorite
+        _filterState.update { state ->
+            if (state.inspectedItem?.id == item.id) {
+                state.copy(inspectedItem = state.inspectedItem.copy(isFavorite = nextFav))
+            } else state
+        }
+        viewModelScope.launch { mediaRepo.toggleFavorite(item.id, nextFav) }
+    }
+
+    fun moveItemToTrash(id: Long) {
+        viewModelScope.launch {
+            mediaRepo.moveToTrash(id)
+            _filterState.update { state ->
+                state.copy(selectedIds = state.selectedIds - id)
+            }
+        }
     }
 
     fun moveSelectedToTrash() {
@@ -150,8 +193,24 @@ class GalleryAndSettingsViewModel(
         viewModelScope.launch { mediaRepo.deleteForever(id) }
     }
 
+    fun emptyTrash(trashedIds: List<Long>) {
+        viewModelScope.launch {
+            trashedIds.forEach { mediaRepo.deleteForever(it) }
+            clearSelection()
+        }
+    }
+
     fun createAlbum(name: String) {
         viewModelScope.launch { mediaRepo.createAlbum(name) }
+    }
+
+    fun assignItemToAlbum(id: Long, albumName: String) {
+        _filterState.update { state ->
+            if (state.inspectedItem?.id == id) {
+                state.copy(inspectedItem = state.inspectedItem.copy(albumName = albumName))
+            } else state
+        }
+        viewModelScope.launch { mediaRepo.moveToAlbum(id, albumName) }
     }
 
     fun moveSelectedToAlbum(albumName: String) {
@@ -166,8 +225,23 @@ class GalleryAndSettingsViewModel(
         viewModelScope.launch { preferencesRepo.updateSettings(transform) }
     }
 
-    fun saveCustomProfile(name: String, modeName: String, aspectName: String, formatName: String, filterId: String?) {
+    fun resetAllSettings() {
         viewModelScope.launch {
+            preferencesRepo.resetToDefaults()
+            _tempClearedMessage.value = "Ajustes restablecidos a valores óptimos"
+        }
+    }
+
+    fun saveCustomProfile(
+        name: String,
+        modeName: String,
+        aspectName: String,
+        formatName: String,
+        filterId: String?,
+        proSettings: ProManualSettings = ProManualSettings()
+    ) {
+        viewModelScope.launch {
+            val proJson = runCatching { proSettingsAdapter.toJson(proSettings) }.getOrDefault("{}")
             mediaRepo.saveProfile(
                 UserCameraProfile(
                     name = name,
@@ -176,7 +250,7 @@ class GalleryAndSettingsViewModel(
                     outputFormatName = formatName,
                     activeFilterId = filterId,
                     hdrEnabled = settings.value.hdrAuto,
-                    proSettingsJson = "{}"
+                    proSettingsJson = proJson
                 )
             )
         }
