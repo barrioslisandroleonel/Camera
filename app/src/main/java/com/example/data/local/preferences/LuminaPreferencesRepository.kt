@@ -12,6 +12,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.core.OutputImageFormat
 import com.example.domain.model.AspectRatioOption
 import com.example.domain.model.GridOverlayType
+import com.example.domain.model.PerformanceProfile
 import com.example.domain.model.VideoCodecOption
 import com.example.domain.model.VideoQualityOption
 import com.example.domain.model.VolumeButtonAction
@@ -56,6 +57,8 @@ data class LuminaAppSettings(
     // Visual / Theme settings
     val themeMode: AppThemeMode = AppThemeMode.DARK,
     val accentPreset: AccentPreset = AccentPreset.TITANIUM_GOLD,
+    val performanceProfile: PerformanceProfile = PerformanceProfile.AUTO,
+    val liquidGlassEnabled: Boolean = true,
     val animationIntensity: Float = 1.0f,
     val minimalistUi: Boolean = false,
     val advancedProPanels: Boolean = true,
@@ -110,6 +113,8 @@ class LuminaPreferencesRepository(private val context: Context) {
         val VIDEO_GRID_REC = booleanPreferencesKey("video_grid_rec")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val ACCENT_PRESET = stringPreferencesKey("accent_preset")
+        val PERFORMANCE_PROFILE = stringPreferencesKey("performance_profile")
+        val LIQUID_GLASS = booleanPreferencesKey("liquid_glass_enabled")
         val ANIM_INTENSITY = floatPreferencesKey("anim_intensity")
         val MINIMALIST_UI = booleanPreferencesKey("minimalist_ui")
         val ADVANCED_PRO = booleanPreferencesKey("advanced_pro")
@@ -160,6 +165,8 @@ class LuminaPreferencesRepository(private val context: Context) {
         videoGridWhileRecording = prefs[Keys.VIDEO_GRID_REC] ?: true,
         themeMode = prefs[Keys.THEME_MODE]?.let { runCatching { AppThemeMode.valueOf(it) }.getOrNull() } ?: AppThemeMode.DARK,
         accentPreset = prefs[Keys.ACCENT_PRESET]?.let { runCatching { AccentPreset.valueOf(it) }.getOrNull() } ?: AccentPreset.TITANIUM_GOLD,
+        performanceProfile = prefs[Keys.PERFORMANCE_PROFILE]?.let { runCatching { PerformanceProfile.valueOf(it) }.getOrNull() } ?: PerformanceProfile.AUTO,
+        liquidGlassEnabled = prefs[Keys.LIQUID_GLASS] ?: true,
         animationIntensity = prefs[Keys.ANIM_INTENSITY] ?: 1.0f,
         minimalistUi = prefs[Keys.MINIMALIST_UI] ?: false,
         advancedProPanels = prefs[Keys.ADVANCED_PRO] ?: true,
@@ -210,6 +217,8 @@ class LuminaPreferencesRepository(private val context: Context) {
         prefs[Keys.VIDEO_GRID_REC] = updated.videoGridWhileRecording
         prefs[Keys.THEME_MODE] = updated.themeMode.name
         prefs[Keys.ACCENT_PRESET] = updated.accentPreset.name
+        prefs[Keys.PERFORMANCE_PROFILE] = updated.performanceProfile.name
+        prefs[Keys.LIQUID_GLASS] = updated.liquidGlassEnabled
         prefs[Keys.ANIM_INTENSITY] = updated.animationIntensity
         prefs[Keys.MINIMALIST_UI] = updated.minimalistUi
         prefs[Keys.ADVANCED_PRO] = updated.advancedProPanels

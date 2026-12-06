@@ -10,17 +10,26 @@ enum class AiEnhancementPreset(val label: String, val multiplier: Float) {
     ADVANCED_RESTORE("Restauración Avanzada", 1.4f)
 }
 
-enum class AiStudioTool(val label: String, val subtitle: String) {
-    AUTO_ENHANCE("Mejorar con IA", "Análisis integral y corrección automática"),
-    DEBLUR_PRO("AI Deblur Pro", "Recuperación de nitidez y desenfoque"),
-    SUPER_RES("Super Resolution", "Escalado inteligente 2x / 4x"),
-    DENOISE("AI Denoise", "Limpieza nocturna y alto ISO"),
-    PORTRAIT_AI("AI Portrait", "Luz facial natural y definición"),
-    OBJECT_REMOVER("Quitar Objetos", "Selección manual con inpainting"),
-    BACKGROUND_STUDIO("Fondo Studio", "Eliminar, desenfocar o sustituir fondo"),
-    PHOTO_RESTORE("AI Restore", "Restaurar fotos antiguas o dañadas"),
-    GENERATIVE_EDIT("Edición Generativa", "Instrucciones de texto paso a paso"),
-    ASSISTANT_CHAT("Asistente Foto", "Diagnóstico y acciones aplicables")
+enum class AiStudioTool(val label: String, val subtitle: String, val supportsLocalFallback: Boolean = true) {
+    AUTO_ENHANCE("Mejorar con IA", "Análisis integral y corrección automática", true),
+    DEBLUR_PRO("AI Deblur Pro", "Recuperación de nitidez y desenfoque", true),
+    SUPER_RES("Super Resolution", "Escalado inteligente 2x / 4x", true),
+    DENOISE("AI Denoise", "Limpieza nocturna y alto ISO", true),
+    PORTRAIT_AI("AI Portrait", "Luz facial natural y definición", true),
+    OBJECT_REMOVER("Quitar Objetos", "Selección manual con inpainting", true),
+    BACKGROUND_STUDIO("Fondo Studio", "Eliminar, desenfocar o sustituir fondo", true),
+    PHOTO_RESTORE("AI Restore", "Restaurar fotos antiguas o dañadas", true),
+    COLORIZATION("AI Colorización", "Color natural realista en B&N o fotos deslavadas", true),
+    LIGHT_CORRECTION("AI Luz y Rango", "Reiluminación direccional y control de luces altas", true),
+    DETAIL_RECOVERY("AI Detalle Pro", "Recuperación multiescala de microtexturas sin halos", true),
+    GENERATIVE_EDIT("Edición Generativa", "Instrucciones de texto paso a paso", false),
+    ASSISTANT_CHAT("Asistente Foto", "Diagnóstico y acciones aplicables", false)
+}
+
+enum class AiReconstructionOrigin(val badgeText: String, val description: String) {
+    OPTICAL_LOCAL_RECOVERY("DETALLE RECUPERADO (LOCAL)", "Procesamiento determinista sobre píxeles reales del sensor."),
+    COMPUTATIONAL_HYBRID("FUSIÓN COMPUTACIONAL", "Mejora calibrada a partir de métricas reales de la escena."),
+    GENERATIVE_RECONSTRUCTED("RECONSTRUIDO IA (ESTIMADO)", "Texturas finas reconstruidas sintéticamente por Gemini.")
 }
 
 data class AiImageDiagnostic(
@@ -60,7 +69,16 @@ sealed interface AiOperationState {
         val message: String,
         val resultBitmap: Bitmap? = null,
         val diagnostic: AiImageDiagnostic? = null,
-        val isEstimatedReconstruction: Boolean = false
+        val isEstimatedReconstruction: Boolean = false,
+        val reconstructionOrigin: AiReconstructionOrigin = AiReconstructionOrigin.OPTICAL_LOCAL_RECOVERY,
+        val processingTimeMs: Long? = null,
+        val outputWidth: Int? = null,
+        val outputHeight: Int? = null
     ) : AiOperationState
-    data class Error(val message: String, val requiresInternet: Boolean = false) : AiOperationState
+    data class Error(
+        val message: String,
+        val requiresInternet: Boolean = false,
+        val appCheckFailed: Boolean = false,
+        val localFallbackAvailable: Boolean = false
+    ) : AiOperationState
 }

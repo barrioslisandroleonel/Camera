@@ -192,17 +192,8 @@ object HardwareCapabilityInspector {
                 .ifEmpty { listOf(VideoQualityOption.FHD, VideoQualityOption.HD, VideoQualityOption.SD) }
         }
 
-        val fpsList = buildList {
-            add(24)
-            add(25)
-            add(30)
-            // Check AE target FPS ranges for 60fps
-            val aeFpsRanges: Array<Range<Int>> = chars?.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: emptyArray()
-            if (aeFpsRanges.any { it.upper >= 60 }) add(60)
-            if (supportsHighSpeed120Fps(chars)) {
-                add(120)
-            }
-        }
+        val aeFpsRanges: Array<Range<Int>> = chars?.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: emptyArray()
+        val fpsList = curateSupportedFps(aeFpsRanges, supportsHighSpeed120Fps(chars))
 
         val supportsNightExt = extensionsManager?.isExtensionAvailable(cameraSelector, ExtensionMode.NIGHT) == true
         val supportsHdrExt = extensionsManager?.isExtensionAvailable(cameraSelector, ExtensionMode.HDR) == true
@@ -249,6 +240,28 @@ object HardwareCapabilityInspector {
         val streamMap = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return false
         val hsRanges = runCatching { streamMap.highSpeedVideoFpsRanges }.getOrNull() ?: return false
         return hsRanges.any { it.upper >= 120 }
+    }
+
+    fun curateSupportedFps(aeFpsRanges: Array<Range<Int>>, supports120Fps: Boolean): List<Int> {
+        if (aeFpsRanges.isEmpty()) {
+            return buildList {
+                add(30)
+                if (supports120Fps) add(120)
+            }
+        }
+        val candidates = listOf(24, 25, 30, 60)
+        val matched = candidates.filter { fps ->
+            aeFpsRanges.any { range -> fps in range.lower..range.upper }
+        }.toMutableList()
+
+        if (matched.isEmpty()) {
+            val fallback = aeFpsRanges.maxOf { it.upper }.coerceIn(15, 60)
+            matched.add(fallback)
+        }
+        if (supports120Fps && !matched.contains(120)) {
+            matched.add(120)
+        }
+        return matched
     }
 
     fun curatePhotoResolutions(rawSizes: List<Size>): List<Size> {

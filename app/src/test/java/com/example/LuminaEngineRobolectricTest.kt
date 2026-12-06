@@ -249,8 +249,8 @@ class LuminaEngineRobolectricTest {
     }
 
     @Test
-    fun storageManager_mapsRawFormatsToHonestLosslessOrCompanionFormats() {
-        assertThat(StorageManager.resolveEffectiveFormat(OutputImageFormat.DNG)).isEqualTo(OutputImageFormat.PNG)
+    fun storageManager_mapsFormatsHonestlyWithoutFakingRawAsPng() {
+        assertThat(StorageManager.resolveEffectiveFormat(OutputImageFormat.DNG)).isEqualTo(OutputImageFormat.DNG)
         assertThat(StorageManager.resolveEffectiveFormat(OutputImageFormat.RAW_PLUS_JPEG)).isEqualTo(OutputImageFormat.JPEG)
         assertThat(StorageManager.resolveEffectiveFormat(OutputImageFormat.WEBP)).isEqualTo(OutputImageFormat.WEBP)
     }
@@ -524,5 +524,270 @@ class LuminaEngineRobolectricTest {
         assertThat(cropped.getPixel(60, 0)).isEqualTo(Color.BLUE)
         src.recycle()
         cropped.recycle()
+    }
+
+    @Test
+    fun appCheckAndAiFailureClassifier_distinguishesHttp403AndNetworkErrors() {
+        val appCheckErr = com.example.ai_studio.LuminaAiRepository.classifyAiFailure(
+            IllegalStateException("HTTP 403 Firebase App Check token is invalid.")
+        )
+        assertThat(appCheckErr.isAppCheckError).isTrue()
+        assertThat(appCheckErr.requiresInternet).isFalse()
+        assertThat(appCheckErr.userMessage).contains("403")
+
+        val offlineErr = com.example.ai_studio.LuminaAiRepository.classifyAiFailure(
+            java.net.UnknownHostException("Unable to resolve host firebase.googleapis.com")
+        )
+        assertThat(offlineErr.isAppCheckError).isFalse()
+        assertThat(offlineErr.requiresInternet).isTrue()
+
+        val genericErr = com.example.ai_studio.LuminaAiRepository.classifyAiFailure(
+            RuntimeException("Timeout")
+        )
+        assertThat(genericErr.isAppCheckError).isFalse()
+        assertThat(genericErr.userMessage).isNotEmpty()
+        assertThat(com.example.core.AppCheckDiagnostics.lastReport.status).isNotNull()
+    }
+
+    @Test
+    fun proCameraAndHardwareInspector_curateSupportedFpsAndMeteringRectangles() {
+        val fpsFixed30 = com.example.camera.HardwareCapabilityInspector.curateSupportedFps(
+            arrayOf(android.util.Range(30, 30)),
+            supports120Fps = false
+        )
+        assertThat(fpsFixed30).containsExactly(30)
+
+        val fpsWide = com.example.camera.HardwareCapabilityInspector.curateSupportedFps(
+            arrayOf(android.util.Range(24, 60)),
+            supports120Fps = true
+        )
+        assertThat(fpsWide).containsExactly(24, 25, 30, 60, 120).inOrder()
+
+        val fpsEmpty = com.example.camera.HardwareCapabilityInspector.curateSupportedFps(
+            emptyArray(),
+            supports120Fps = false
+        )
+        assertThat(fpsEmpty).containsExactly(30)
+
+        val spotRect = com.example.camera_pro.ProCameraInteropHelper.computeMeteringRectangle(
+            com.example.domain.model.MeteringMode.SPOT, 1000, 1000
+        )
+        val centerRect = com.example.camera_pro.ProCameraInteropHelper.computeMeteringRectangle(
+            com.example.domain.model.MeteringMode.CENTER, 1000, 1000
+        )
+        val matrixRect = com.example.camera_pro.ProCameraInteropHelper.computeMeteringRectangle(
+            com.example.domain.model.MeteringMode.MATRIX, 1000, 1000
+        )
+        assertThat(spotRect.width).isLessThan(centerRect.width)
+        assertThat(centerRect.width).isLessThan(matrixRect.width)
+        assertThat(spotRect.meteringWeight).isGreaterThan(centerRect.meteringWeight)
+    }
+
+    @Test
+    fun computationalHdrAndFrameAlignment_mergesMultiExposureCleanly() = runBlocking {
+        val dark = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(35, 35, 35)) }
+        val mid = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(120, 125, 130)) }
+        val bright = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(225, 225, 225)) }
+
+        val merged = ComputationalProcessor.mergeMultiFrameHdr(listOf(dark, mid, bright))
+        assertThat(merged.width).isEqualTo(64)
+        assertThat(merged.height).isEqualTo(64)
+        val centerR = Color.red(merged.getPixel(32, 32))
+        // Well-exposed midtone wins Mertens weight -> stays balanced away from clipped extremes
+        assertThat(centerR).isIn(90..175)
+
+        val basePx = IntArray(64 * 64)
+        mid.getPixels(basePx, 0, 64, 0, 0, 64, 64)
+        val (dx, dy) = ComputationalProcessor.estimateFrameShiftXY(basePx, basePx, 64, 64)
+        assertThat(dx).isEqualTo(0)
+        assertThat(dy).isEqualTo(0)
+
+        val texA = IntArray(64 * 64)
+        val texB = IntArray(64 * 64)
+        for (y in 20 until 36) {
+            for (x in 20 until 36) {
+                texA[y * 64 + x] = Color.WHITE
+                texB[(y + 2) * 64 + (x + 4)] = Color.WHITE
+            }
+        }
+        val (shiftX, shiftY) = ComputationalProcessor.estimateFrameShiftXY(texA, texB, 64, 64)
+        assertThat(shiftX).isEqualTo(4)
+        assertThat(shiftY).isEqualTo(2)
+
+        dark.recycle()
+        mid.recycle()
+        bright.recycle()
+        merged.recycle()
+    }
+
+    @Test
+    fun localAiStudio2Engines_colorizeLightCorrectAndRecoverDetail() = runBlocking {
+        val gray = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.rgb(128, 128, 128))
+        }
+        val colorized = LocalAiImageEngines.applyLocalColorization(gray, warmth = 0.6f, vibrance = 0.9f)
+        val cPx = colorized.getPixel(24, 24)
+        val chromaDiff = kotlin.math.abs(Color.red(cPx) - Color.blue(cPx))
+        assertThat(chromaDiff).isGreaterThan(3)
+
+        val dark = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.rgb(28, 28, 28))
+        }
+        val lit = LocalAiImageEngines.applyLocalLightCorrection(dark, fillLight = 0.9f, highlightRecover = 0.4f)
+        assertThat(Color.red(lit.getPixel(24, 24))).isGreaterThan(28)
+
+        val checker = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888)
+        for (y in 0 until 48) {
+            for (x in 0 until 48) {
+                val v = if ((x + y) % 2 == 0) 140 else 100
+                checker.setPixel(x, y, Color.rgb(v, v, v))
+            }
+        }
+        val recovered = LocalAiImageEngines.applyLocalDetailRecovery(checker, detailStrength = 0.8f, haloGuard = 0.5f)
+        assertThat(Color.red(recovered.getPixel(24, 24))).isGreaterThan(140)
+
+        gray.recycle()
+        colorized.recycle()
+        dark.recycle()
+        lit.recycle()
+        checker.recycle()
+        recovered.recycle()
+    }
+
+    @Test
+    fun photoEditorPro2_appliesLensDistortionAndColorBalance() = runBlocking {
+        val src = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.rgb(120, 120, 120))
+        }
+        val edited = PhotoEditorEngine.renderEditedBitmap(
+            source = src,
+            adjustments = EditorAdjustments(
+                lensDistortion = 0.25f,
+                colorBalanceCyanRed = 0.35f,
+                colorBalanceYellowBlue = -0.25f
+            ),
+            availableFilters = FilterLibrary.builtInFilters
+        )
+        val center = edited.getPixel(32, 32)
+        assertThat(Color.red(center)).isGreaterThan(Color.blue(center))
+        // Non-destructive guarantee: original source pixels untouched
+        assertThat(Color.red(src.getPixel(32, 32))).isEqualTo(Color.blue(src.getPixel(32, 32)))
+        src.recycle()
+        edited.recycle()
+    }
+
+    @Test
+    fun phase11_performanceProfileAndRawGuardBehaveSafely() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val lowDevice = com.example.core.DeviceResourceProfile(
+            totalRamMb = 2048L,
+            availableRamMb = 512L,
+            isLowRamDevice = true,
+            recommendedPreviewMaxDim = 1080,
+            recommendedExportMaxDim = 3072,
+            thermalSeverityLabel = "Óptima",
+            isThermalThrottled = false,
+            cpuAbi = "armeabi-v7a",
+            resolvedPerformanceTier = com.example.domain.model.PerformanceProfile.LOW
+        )
+        val throttledHighDevice = lowDevice.copy(
+            totalRamMb = 8192L,
+            isLowRamDevice = false,
+            thermalSeverityLabel = "Alta (Protección)",
+            isThermalThrottled = true,
+            resolvedPerformanceTier = com.example.domain.model.PerformanceProfile.LOW
+        )
+
+        assertThat(
+            MemoryOptimizer.resolveEffectivePerformanceProfile(
+                com.example.domain.model.PerformanceProfile.AUTO,
+                lowDevice
+            )
+        ).isEqualTo(com.example.domain.model.PerformanceProfile.LOW)
+
+        assertThat(
+            MemoryOptimizer.resolveEffectivePerformanceProfile(
+                com.example.domain.model.PerformanceProfile.HIGH,
+                throttledHighDevice
+            )
+        ).isEqualTo(com.example.domain.model.PerformanceProfile.BALANCED)
+
+        assertThat(
+            com.example.capture.RawDngCaptureHelper.isRawSensorSupported(context, "invalid_sensor_99")
+        ).isFalse()
+
+        val success = com.example.domain.model.AiOperationState.Success(
+            message = "OK",
+            processingTimeMs = 42L,
+            outputWidth = 512,
+            outputHeight = 512
+        )
+        assertThat(success.processingTimeMs).isEqualTo(42L)
+        assertThat(success.outputWidth).isEqualTo(512)
+        assertThat(success.outputHeight).isEqualTo(512)
+    }
+
+    @Test
+    fun phase11_benchmarkAllLocalAiAndHdrEnginesOnRealBitmaps() = runBlocking {
+        val w = 256
+        val h = 256
+        val base = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val r = ((x * 255) / w).coerceIn(10, 240)
+                val g = (((x + y) * 127) / w).coerceIn(15, 225)
+                val b = ((y * 255) / h).coerceIn(20, 235)
+                base.setPixel(x, y, Color.rgb(r, g, b))
+            }
+        }
+        val frameDark = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(45, 50, 55)) }
+        val frameBright = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(210, 205, 195)) }
+
+        suspend fun bench(name: String, block: suspend () -> Bitmap) {
+            val t0 = System.nanoTime()
+            val out = block()
+            val ms = (System.nanoTime() - t0) / 1_000_000.0
+            println("BENCHMARK_PHASE11|$name|${out.width}x${out.height}|${String.format(java.util.Locale.US, "%.2f", ms)}ms")
+            assertThat(out.width).isAtLeast(w)
+            assertThat(out.height).isAtLeast(h)
+            assertThat(Color.alpha(out.getPixel(out.width / 2, out.height / 2))).isEqualTo(255)
+            out.recycle()
+        }
+
+        bench("LocalAutoEnhance") { LocalAiImageEngines.applyLocalAutoEnhance(base, 1.0f, 1.0f) }
+        bench("LocalDeblurPro") { LocalAiImageEngines.applyLocalDeblurPro(base, 0.7f, 0.5f, 0.4f, 0.6f) }
+        bench("LocalSuperRes_2x") { LocalAiImageEngines.applyLocalSuperResolution(base, scaleFactor = 2, detailEnhance = 0.45f) }
+        bench("LocalSuperRes_4x") { LocalAiImageEngines.applyLocalSuperResolution(base, scaleFactor = 4, detailEnhance = 0.45f) }
+        bench("LocalDenoise") { LocalAiImageEngines.applyLocalDenoise(base, strength = 0.65f, preserveGrain = 0.25f) }
+        bench("LocalPhotoRestore") { LocalAiImageEngines.applyLocalPhotoRestore(base, colorizeIfBw = true) }
+        bench("LocalColorization") { LocalAiImageEngines.applyLocalColorization(base, warmth = 0.35f, vibrance = 0.55f) }
+        bench("LocalLightCorrection") { LocalAiImageEngines.applyLocalLightCorrection(base, fillLight = 0.45f, highlightRecover = 0.35f) }
+        bench("LocalDetailRecovery") { LocalAiImageEngines.applyLocalDetailRecovery(base, detailStrength = 0.6f) }
+        bench("LocalPatchInpaint") { LocalAiImageEngines.applyLocalPatchInpaint(base, listOf(0.5f to 0.5f)) }
+
+        val tHdr0 = System.nanoTime()
+        val hdrOut = ComputationalProcessor.mergeMultiFrameHdr(listOf(frameDark, base, frameBright))
+        val hdrMs = (System.nanoTime() - tHdr0) / 1_000_000.0
+        println("BENCHMARK_PHASE11|ComputationalHdr3Frames|${hdrOut.width}x${hdrOut.height}|${String.format(java.util.Locale.US, "%.2f", hdrMs)}ms")
+        assertThat(hdrOut.width).isEqualTo(w)
+        hdrOut.recycle()
+
+        val tNight0 = System.nanoTime()
+        val nightOut = ComputationalProcessor.stackNightFrames(listOf(frameDark, base), NightProfile.AUTO_NIGHT)
+        val nightMs = (System.nanoTime() - tNight0) / 1_000_000.0
+        println("BENCHMARK_PHASE11|ComputationalNight2Frames|${nightOut.width}x${nightOut.height}|${String.format(java.util.Locale.US, "%.2f", nightMs)}ms")
+        assertThat(nightOut.width).isEqualTo(w)
+        nightOut.recycle()
+
+        val tPortrait0 = System.nanoTime()
+        val portraitOut = ComputationalProcessor.applyPortraitComputational(base, 0.35f, 0.45f, 0.25f)
+        val portraitMs = (System.nanoTime() - tPortrait0) / 1_000_000.0
+        println("BENCHMARK_PHASE11|ComputationalPortrait|${portraitOut.width}x${portraitOut.height}|${String.format(java.util.Locale.US, "%.2f", portraitMs)}ms")
+        assertThat(portraitOut.width).isEqualTo(w)
+        portraitOut.recycle()
+
+        base.recycle()
+        frameDark.recycle()
+        frameBright.recycle()
     }
 }

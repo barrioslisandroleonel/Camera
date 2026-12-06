@@ -267,6 +267,140 @@ object LocalAiImageEngines {
         out
     }
 
+    /**
+     * Local luminance-guided colorization: maps grayscale or faded images into natural skin/sky/foliage warm-cool tonal harmonies.
+     */
+    suspend fun applyLocalColorization(
+        source: Bitmap,
+        warmth: Float = 0.35f,
+        vibrance: Float = 0.55f
+    ): Bitmap = withContext(Dispatchers.Default) {
+        val w = source.width
+        val h = source.height
+        val px = IntArray(w * h)
+        source.getPixels(px, 0, w, 0, 0, w, h)
+
+        val warm = warmth.coerceIn(0f, 1f)
+        val vib = vibrance.coerceIn(0.1f, 1.2f)
+
+        for (i in px.indices) {
+            val c = px[i]
+            val a = (c ushr 24) and 0xFF
+            val r = (c shr 16) and 0xFF
+            val g = (c shr 8) and 0xFF
+            val b = c and 0xFF
+
+            val y = (0.299f * r + 0.587f * g + 0.114f * b) / 255f
+            val rowNorm = (i / w).toFloat() / h.coerceAtLeast(1)
+            val chromaSpan = (max(r, max(g, b)) - min(r, min(g, b))) / 255f
+
+            val targetR: Float
+            val targetG: Float
+            val targetB: Float
+            if (chromaSpan < 0.08f) {
+                // Monochrome/desaturated source: reconstruct sky cool upper tones + warm midtone/skin + earthy shadows
+                val upperCool = ((1f - rowNorm) * (1f - warm * 0.6f)).coerceIn(0f, 1f) * 0.16f * vib
+                val midWarm = (1f - abs(y - 0.52f) * 1.8f).coerceIn(0f, 1f) * (0.14f + warm * 0.22f) * vib
+                val cr = (y + midWarm * 0.9f - upperCool * 0.35f).coerceIn(0f, 1f)
+                val cg = (y + midWarm * 0.28f + upperCool * 0.12f).coerceIn(0f, 1f)
+                val cb = (y - midWarm * 0.55f + upperCool * 0.85f).coerceIn(0f, 1f)
+                targetR = cr * 255f
+                targetG = cg * 255f
+                targetB = cb * 255f
+            } else {
+                // Already partially colored faded photo: selective vibrance + warmth recovery
+                val boost = 1f + (1f - chromaSpan) * 0.55f * vib
+                val yr = y * 255f
+                targetR = (yr + (r - yr) * boost + warm * 14f).coerceIn(0f, 255f)
+                targetG = (yr + (g - yr) * boost + warm * 4f).coerceIn(0f, 255f)
+                targetB = (yr + (b - yr) * boost - warm * 10f).coerceIn(0f, 255f)
+            }
+            px[i] = Color.argb(a, targetR.roundToInt().coerceIn(0, 255), targetG.roundToInt().coerceIn(0, 255), targetB.roundToInt().coerceIn(0, 255))
+        }
+
+        Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+            setPixels(px, 0, w, 0, 0, w, h)
+        }
+    }
+
+    /**
+     * Local backlit light correction: lifts crushed shadow detail and softly rolls off blown highlights.
+     */
+    suspend fun applyLocalLightCorrection(
+        source: Bitmap,
+        fillLight: Float = 0.45f,
+        highlightRecover: Float = 0.35f
+    ): Bitmap = withContext(Dispatchers.Default) {
+        val toned = ComputationalProcessor.applyLocalToneMapping(
+            source = source,
+            shadowLift = fillLight.coerceIn(0f, 1f) * 0.72f,
+            highlightCompress = highlightRecover.coerceIn(0f, 1f) * 0.68f,
+            localContrast = 0.14f
+        )
+        val balanced = ComputationalProcessor.applyColorMatrix(
+            source = toned,
+            saturation = 1.07f,
+            contrast = 1.04f,
+            warmth = 0.04f
+        )
+        if (balanced !== toned && toned !== source && !toned.isRecycled) toned.recycle()
+        balanced
+    }
+
+    /**
+     * Local multi-scale Difference-of-Gaussians detail recovery with edge overshoot/halo guard.
+     */
+    suspend fun applyLocalDetailRecovery(
+        source: Bitmap,
+        detailStrength: Float = 0.6f,
+        haloGuard: Float = 0.7f
+    ): Bitmap = withContext(Dispatchers.Default) {
+        val w = source.width
+        val h = source.height
+        val px = IntArray(w * h)
+        source.getPixels(px, 0, w, 0, 0, w, h)
+        val out = IntArray(w * h)
+
+        val gain = (0.35f + detailStrength.coerceIn(0f, 1f) * 1.15f)
+        val maxDelta = ((1f - haloGuard.coerceIn(0f, 0.95f)) * 42f + 16f).roundToInt()
+
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val idx = y * w + x
+                val c = px[idx]
+                if (x == 0 || y == 0 || x == w - 1 || y == h - 1) {
+                    out[idx] = c
+                    continue
+                }
+                val lIdx = idx - 1
+                val rIdx = idx + 1
+                val uIdx = idx - w
+                val dIdx = idx + w
+                val avgR = (((px[lIdx] shr 16) and 0xFF) + ((px[rIdx] shr 16) and 0xFF) + ((px[uIdx] shr 16) and 0xFF) + ((px[dIdx] shr 16) and 0xFF)) / 4f
+                val avgG = (((px[lIdx] shr 8) and 0xFF) + ((px[rIdx] shr 8) and 0xFF) + ((px[uIdx] shr 8) and 0xFF) + ((px[dIdx] shr 8) and 0xFF)) / 4f
+                val avgB = ((px[lIdx] and 0xFF) + (px[rIdx] and 0xFF) + (px[uIdx] and 0xFF) + (px[dIdx] and 0xFF)) / 4f
+
+                val cr = (c shr 16) and 0xFF
+                val cg = (c shr 8) and 0xFF
+                val cb = c and 0xFF
+
+                val dr = ((cr - avgR) * gain).roundToInt().coerceIn(-maxDelta, maxDelta)
+                val dg = ((cg - avgG) * gain).roundToInt().coerceIn(-maxDelta, maxDelta)
+                val db = ((cb - avgB) * gain).roundToInt().coerceIn(-maxDelta, maxDelta)
+
+                out[idx] = Color.argb(
+                    (c ushr 24) and 0xFF,
+                    (cr + dr).coerceIn(0, 255),
+                    (cg + dg).coerceIn(0, 255),
+                    (cb + db).coerceIn(0, 255)
+                )
+            }
+        }
+        Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+            setPixels(out, 0, w, 0, 0, w, h)
+        }
+    }
+
     private fun luma(argb: Int): Int {
         val r = (argb shr 16) and 0xFF
         val g = (argb shr 8) and 0xFF

@@ -88,6 +88,14 @@ enum class FrameStyle(val label: String) {
     OBSIDIAN_PRO("Marco Oscuro")
 }
 
+enum class BlendLayerMode(val label: String) {
+    LIGHTEN("Aclarar"),
+    SCREEN("Trama"),
+    OVERLAY("Superponer"),
+    MULTIPLY("Multiplicar"),
+    NORMAL("Normal")
+}
+
 data class EditorAdjustments(
     val exposure: Float = 0f,          // -2f..+2f
     val brightness: Float = 0f,        // -0.5f..+0.5f
@@ -116,6 +124,10 @@ data class EditorAdjustments(
     val flipHorizontal: Boolean = false,
     val flipVertical: Boolean = false,
     val perspectiveVertical: Float = 0f, // -0.35f..+0.35f
+    val lensDistortion: Float = 0f,      // -0.35f..+0.35f (barrel/pincushion fix)
+    val colorBalanceCyanRed: Float = 0f, // -0.4f..+0.4f
+    val colorBalanceMagentaGreen: Float = 0f, // -0.4f..+0.4f
+    val colorBalanceYellowBlue: Float = 0f,   // -0.4f..+0.4f
     val cropAspectRatio: Float? = null,
     val cropLeft: Float = 0f,
     val cropTop: Float = 0f,

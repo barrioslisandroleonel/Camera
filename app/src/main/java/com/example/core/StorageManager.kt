@@ -114,7 +114,7 @@ object StorageManager {
 
     fun resolveEffectiveFormat(format: OutputImageFormat): OutputImageFormat = when {
         format == OutputImageFormat.HEIF -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) OutputImageFormat.WEBP else OutputImageFormat.JPEG
-        format == OutputImageFormat.DNG -> OutputImageFormat.PNG
+        format == OutputImageFormat.DNG -> OutputImageFormat.DNG
         format == OutputImageFormat.RAW_PLUS_JPEG -> OutputImageFormat.JPEG
         else -> format
     }
@@ -235,6 +235,35 @@ object StorageManager {
             uri
         } catch (_: Exception) {
             null
+        }
+    }
+
+    suspend fun publishRawDngFileToMediaStore(
+        context: Context,
+        tempDngFile: File,
+        folderName: String = "LuminaPro",
+        filePrefix: String = "RAW"
+    ): Result<SavedImageResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(tempDngFile.exists() && tempDngFile.length() > 0L) {
+                "El archivo DNG generado está vacío o no existe."
+            }
+            val fileName = "${filePrefix}_${timestampFormat.format(Date())}.dng"
+            val localFile = File(getAppMediaDirectory(context), fileName)
+            tempDngFile.copyTo(localFile, overwrite = true)
+            val sizeBytes = localFile.length()
+            val mediaStoreUri = publishImageToMediaStore(
+                context = context,
+                sourceFile = localFile,
+                fileName = fileName,
+                mimeType = OutputImageFormat.DNG.mimeType,
+                folderName = folderName
+            )
+            SavedImageResult(
+                uri = mediaStoreUri ?: Uri.fromFile(localFile),
+                sizeBytes = sizeBytes,
+                effectiveFormat = OutputImageFormat.DNG
+            )
         }
     }
 

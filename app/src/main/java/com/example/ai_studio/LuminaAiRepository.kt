@@ -277,4 +277,49 @@ class LuminaAiRepository {
         return imagePart?.image
             ?: throw IllegalStateException("Gemini no devolvió una imagen procesada para esta instrucción.")
     }
+
+    companion object {
+        data class AiFailureReport(
+            val userMessage: String,
+            val isAppCheckError: Boolean,
+            val requiresInternet: Boolean
+        )
+
+        fun classifyAiFailure(error: Throwable): AiFailureReport {
+            val raw = buildString {
+                append(error.message.orEmpty())
+                error.cause?.message?.let { append(" | ").append(it) }
+            }
+            val lower = raw.lowercase()
+            val isAppCheck = "app check" in lower ||
+                "token is invalid" in lower ||
+                "attestation" in lower ||
+                Regex("\\b403\\b").containsMatchIn(lower)
+
+            val isNetwork = error is java.net.UnknownHostException ||
+                error is java.net.ConnectException ||
+                error is java.net.SocketTimeoutException ||
+                "unable to resolve host" in lower ||
+                "network" in lower ||
+                "offline" in lower ||
+                "failed to connect" in lower
+
+            val msg = when {
+                isAppCheck ->
+                    "Token de Firebase App Check no válido o no autorizado (HTTP 403). " +
+                        "En APK Debug instalado fuera del entorno autorizado, Firebase exige registrar el token Debug o usar una compilación Release con reCAPTCHA Enterprise. " +
+                        "Las herramientas locales de Lumina AI Studio funcionan 100% sin conexión."
+                isNetwork ->
+                    "No se pudo conectar con Gemini (sin red o tiempo excedido). Las funciones de procesamiento local siguen completamente disponibles."
+                else -> error.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: "Error al ejecutar la operación en Gemini."
+            }
+
+            return AiFailureReport(
+                userMessage = msg,
+                isAppCheckError = isAppCheck,
+                requiresInternet = isNetwork
+            )
+        }
+    }
 }

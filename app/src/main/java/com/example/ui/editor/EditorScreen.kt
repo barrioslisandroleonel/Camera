@@ -96,6 +96,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.OutputImageFormat
 import com.example.data.local.preferences.LuminaAppSettings
 import com.example.domain.model.BackgroundStudioEffect
+import com.example.domain.model.BlendLayerMode
 import com.example.domain.model.FilterCategory
 import com.example.domain.model.FrameStyle
 import com.example.editor.EditorViewModel
@@ -151,6 +152,8 @@ fun EditorScreen(
     var selectedMaskId by remember { mutableStateOf<String?>(null) }
     var previewW by remember { mutableFloatStateOf(1f) }
     var previewH by remember { mutableFloatStateOf(1f) }
+    var selectedBlendMode by remember { mutableStateOf(BlendLayerMode.LIGHTEN) }
+    var selectedBlendAlpha by remember { mutableFloatStateOf(0.55f) }
 
     LaunchedEffect(uiState.statusMessage) {
         if (uiState.statusMessage != null) {
@@ -178,7 +181,7 @@ fun EditorScreen(
 
     val blendPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri -> uri?.let { viewModel.blendWithOverlayUri(it) } }
+    ) { uri -> uri?.let { viewModel.blendWithOverlayUri(it, selectedBlendAlpha, selectedBlendMode) } }
 
     val cubeLutPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -722,6 +725,11 @@ fun EditorScreen(
                     )
                     EditorSliderRow("Matiz", adj.tint, -1f..1f, 0f, commitSlider) { v -> viewModel.updateAdjustments(false) { it.copy(tint = v) } }
 
+                    EditorSliderKicker("BALANCE DE COLOR RGB")
+                    EditorSliderRow("Cian ↔ Rojo", adj.colorBalanceCyanRed, -0.4f..0.4f, 0f, commitSlider, CrimsonAlert) { v -> viewModel.updateAdjustments(false) { it.copy(colorBalanceCyanRed = v) } }
+                    EditorSliderRow("Magenta ↔ Verde", adj.colorBalanceMagentaGreen, -0.4f..0.4f, 0f, commitSlider, EmeraldFocus) { v -> viewModel.updateAdjustments(false) { it.copy(colorBalanceMagentaGreen = v) } }
+                    EditorSliderRow("Amarillo ↔ Azul", adj.colorBalanceYellowBlue, -0.4f..0.4f, 0f, commitSlider, SapphireBlue) { v -> viewModel.updateAdjustments(false) { it.copy(colorBalanceYellowBlue = v) } }
+
                     EditorSliderKicker("DETALLE, ÓPTICA Y PELÍCULA")
                     EditorSliderRow("Nitidez", adj.sharpness, 0f..1f, 0f, commitSlider) { v -> viewModel.updateAdjustments(false) { it.copy(sharpness = v) } }
                     EditorSliderRow("Claridad", adj.clarity, 0f..1f, 0f, commitSlider) { v -> viewModel.updateAdjustments(false) { it.copy(clarity = v) } }
@@ -887,6 +895,9 @@ fun EditorScreen(
                     EditorSliderRow("Perspectiva Vertical", adj.perspectiveVertical, -0.35f..0.35f, 0f, commitSlider) { v ->
                         viewModel.updateAdjustments(false) { it.copy(perspectiveVertical = v) }
                     }
+                    EditorSliderRow("Corrección de Lente (Barril/Cojín)", adj.lensDistortion, -0.35f..0.35f, 0f, commitSlider, SapphireBlue) { v ->
+                        viewModel.updateAdjustments(false) { it.copy(lensDistortion = v) }
+                    }
                     EditorSliderKicker("PROPORCIÓN DE RECORTE")
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
                         listOf(
@@ -975,11 +986,35 @@ fun EditorScreen(
                             text = "Crear Collage (2-4)",
                             onClick = { collagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
                         )
-                        ProStudioButton(
-                            text = "Combinar imagen",
-                            onClick = { blendPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
-                        )
                     }
+                    EditorSliderKicker("CAPAS Y FUSIÓN DE IMÁGENES")
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                        BlendLayerMode.entries.forEach { mode ->
+                            ProHardwarePill(
+                                label = mode.label,
+                                selected = selectedBlendMode == mode,
+                                onClick = { selectedBlendMode = mode },
+                                accentColor = ElectricViolet
+                            )
+                        }
+                    }
+                    ProTactileSlider(
+                        label = "Opacidad de Capa",
+                        value = selectedBlendAlpha,
+                        valueRange = 0.1f..1f,
+                        neutralValue = 0.55f,
+                        valueFormatter = { "${(it * 100).roundToInt()}%" },
+                        accentColor = ElectricViolet,
+                        onDarkCanvas = false,
+                        onValueChange = { selectedBlendAlpha = it }
+                    )
+                    ProStudioButton(
+                        text = "Superponer Imagen (${selectedBlendMode.label})",
+                        icon = Icons.Default.Layers,
+                        isPrimary = true,
+                        onClick = { blendPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
         }

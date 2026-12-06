@@ -320,6 +320,34 @@ class CameraController(private val context: Context) {
             .build()
     }
 
+    @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
+    fun getActiveCameraId(): String? {
+        val info = camera?.cameraInfo ?: return null
+        return runCatching { Camera2CameraInfo.from(info).cameraId }.getOrNull()
+    }
+
+    suspend fun unbindAllForExternalCapture() = withContext(Dispatchers.Main) {
+        runCatching { cameraProvider?.unbindAll() }
+    }
+
+    suspend fun captureRawDng(
+        cameraId: String,
+        proSettings: ProManualSettings,
+        flashMode: FlashModeOption,
+        playSound: Boolean
+    ): RawCaptureResult {
+        if (playSound) {
+            runCatching { shutterSound.play(MediaActionSound.SHUTTER_CLICK) }
+        }
+        unbindAllForExternalCapture()
+        return RawDngCaptureHelper.captureRawDng(
+            context = context,
+            cameraId = cameraId,
+            proSettings = proSettings,
+            flashMode = flashMode
+        )
+    }
+
     fun applyZoomRatio(ratio: Float) {
         val cam = camera ?: return
         val state = cam.cameraInfo.zoomState.value ?: return

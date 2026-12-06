@@ -77,8 +77,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.AppCheckDiagnostics
+import com.example.core.AppCheckProviderStatus
 import com.example.core.MemoryOptimizer
 import com.example.core.OutputImageFormat
+import com.example.domain.model.PerformanceProfile
 import com.example.domain.model.PhotoQualityPreset
 import com.example.domain.model.ProManualSettings
 import com.example.domain.model.UserCameraProfile
@@ -97,9 +100,11 @@ import com.example.ui.common.ProStudioButton
 import com.example.ui.common.ProTactileSlider
 import com.example.ui.common.ProTelemetryPill
 import com.example.ui.theme.AccentPreset
+import com.example.ui.theme.AmberPro
 import com.example.ui.theme.AppThemeMode
 import com.example.ui.theme.BezelHairline
 import com.example.ui.theme.CinemaRecRed
+import com.example.ui.theme.EmeraldFocus
 import com.example.ui.theme.IosBlue
 import com.example.ui.theme.IosGreen
 import com.example.ui.theme.IosIndigo
@@ -210,11 +215,25 @@ fun SettingsScreen(
                     ) {
                         ProTelemetryPill(label = "RAM", value = "${deviceProfile.totalRamMb} MB", dotColor = IosGreen, accentColor = Color.White)
                         ProTelemetryPill(label = "VISOR", value = "${deviceProfile.recommendedPreviewMaxDim}px", accentColor = IosBlue)
+                        if (deviceProfile.batteryPercent >= 0) {
+                            ProTelemetryPill(
+                                label = "BAT",
+                                value = "${deviceProfile.batteryPercent}%",
+                                dotColor = if (deviceProfile.batteryPercent <= 15) IosRed else IosGreen,
+                                accentColor = Color.White
+                            )
+                        }
                         ProTelemetryPill(
                             label = "TEMP",
                             value = deviceProfile.thermalSeverityLabel,
                             dotColor = if (deviceProfile.isThermalThrottled) IosRed else IosGreen,
                             accentColor = if (deviceProfile.isThermalThrottled) IosRed else IosGreen
+                        )
+                        val effPerf = MemoryOptimizer.resolveEffectivePerformanceProfile(settings.performanceProfile, deviceProfile)
+                        ProTelemetryPill(
+                            label = "PERFIL",
+                            value = effPerf.label.uppercase(),
+                            accentColor = IosYellow
                         )
                     }
                     val storageFraction = if (storage.totalBytes > 0L) {
@@ -682,7 +701,26 @@ fun SettingsScreen(
                             )
                         }
                     }
+                    Text("Perfil de rendimiento adaptativo", style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium))
+                    IosSegmentedControl(
+                        options = PerformanceProfile.entries.map { it.label },
+                        selectedIndex = PerformanceProfile.entries.indexOf(settings.performanceProfile),
+                        onSelect = { idx ->
+                            val prof = PerformanceProfile.entries[idx]
+                            viewModel.updateSettings { it.copy(performanceProfile = prof) }
+                        },
+                        testTags = PerformanceProfile.entries.map { "settings_perf_${it.name.lowercase()}" }
+                    )
                 }
+                IosSettingsDivider()
+                IosSwitchRow(
+                    icon = Icons.Default.Palette,
+                    iconBgColor = IosIndigo,
+                    title = "Superficies Liquid Glass",
+                    subtitle = if (deviceProfile.isLowRamDevice) "Desactivado automáticamente en RAM baja" else "Paneles translúcidos y bordes especulares iOS 26",
+                    checked = settings.liquidGlassEnabled,
+                    onCheckedChange = { v -> viewModel.updateSettings { it.copy(liquidGlassEnabled = v) } }
+                )
                 IosSettingsDivider()
                 IosSwitchRow(
                     icon = Icons.Default.Vibration,
@@ -806,6 +844,43 @@ fun SettingsScreen(
                     checked = settings.aiPreserveOriginals,
                     onCheckedChange = { v -> viewModel.updateSettings { it.copy(aiPreserveOriginals = v) } }
                 )
+                IosSettingsDivider()
+                val appCheckReport = remember { AppCheckDiagnostics.lastReport }
+                val appCheckDot = when (appCheckReport.status) {
+                    AppCheckProviderStatus.DEBUG_HARNESS_TOKEN, AppCheckProviderStatus.RELEASE_RECAPTCHA -> EmeraldFocus
+                    AppCheckProviderStatus.DEBUG_LOCAL_SECRET -> AmberPro
+                    else -> CinemaRecRed
+                }
+                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Estado Firebase App Check", style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium))
+                        ProTelemetryPill(
+                            label = "",
+                            value = appCheckReport.status.label,
+                            dotColor = appCheckDot,
+                            accentColor = appCheckDot
+                        )
+                    }
+                    if (appCheckReport.detailMessage.isNotBlank()) {
+                        Text(
+                            appCheckReport.detailMessage,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ProTelemetryPill(label = "CAMERA2 RAW", value = "POR SENSOR", accentColor = IosBlue)
+                        ProTelemetryPill(label = "IA LOCAL", value = "OPERATIVA", dotColor = IosGreen, accentColor = IosGreen)
+                        ProTelemetryPill(label = "HW FÍSICO", value = "PENDIENTE TEST", accentColor = AmberPro)
+                    }
+                }
                 IosSettingsDivider()
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),

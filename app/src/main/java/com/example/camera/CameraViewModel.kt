@@ -28,6 +28,7 @@ import com.example.domain.model.GridOverlayType
 import com.example.domain.model.HardwareCapabilities
 import com.example.domain.model.LiveTelemetry
 import com.example.domain.model.NightProfile
+import com.example.domain.model.PerformanceProfile
 import com.example.domain.model.PhotoQualityPreset
 import com.example.domain.model.ProManualSettings
 import com.example.domain.model.TimerOption
@@ -79,6 +80,7 @@ data class CameraUiState(
     val telemetry: LiveTelemetry = LiveTelemetry(),
     val storageStatus: StorageStatus = StorageStatus(0L, 0L, "--", 0),
     val deviceProfile: DeviceResourceProfile? = null,
+    val effectivePerformanceProfile: PerformanceProfile = PerformanceProfile.BALANCED,
     val isCapturing: Boolean = false,
     val captureProgressLabel: String? = null,
     val multiExposureFirstBitmap: Bitmap? = null,
@@ -184,6 +186,10 @@ class CameraViewModel(
                             nextVideo.codec != prevState.videoSettings.codec ||
                             nextVideo.stabilizationEnabled != prevState.videoSettings.stabilizationEnabled
                     }
+                    val resolvedPerf = MemoryOptimizer.resolveEffectivePerformanceProfile(
+                        prefs.performanceProfile,
+                        prevState.deviceProfile ?: MemoryOptimizer.inspectDeviceProfile(appContext)
+                    )
                     state.copy(
                         mode = restoredMode,
                         useFrontCamera = resolvedFront,
@@ -191,6 +197,7 @@ class CameraViewModel(
                         aspectRatio = prefs.aspectRatio,
                         gridOverlay = prefs.gridOverlay,
                         outputFormat = prefs.outputFormat,
+                        effectivePerformanceProfile = resolvedPerf,
                         proSettings = if (firstLoad) state.proSettings.copy(histogramEnabled = prefs.histogramDefaultVisible) else state.proSettings,
                         videoSettings = nextVideo
                     )
@@ -246,9 +253,22 @@ class CameraViewModel(
                     val chosenRes = it.selectedResolution
                         ?: caps.supportedJpegSizes.getOrNull(persistedResolutionIndex)
                         ?: caps.supportedJpegSizes.firstOrNull()
+                    val clampedQuality = if (caps.supportedVideoQualities.isNotEmpty() && it.videoSettings.quality !in caps.supportedVideoQualities) {
+                        caps.supportedVideoQualities.first()
+                    } else it.videoSettings.quality
+                    val clampedFps = if (caps.supportedHighSpeedFps.isNotEmpty() && it.videoSettings.fps !in caps.supportedHighSpeedFps) {
+                        caps.supportedHighSpeedFps.minByOrNull { f -> abs(f - it.videoSettings.fps) } ?: caps.supportedHighSpeedFps.first()
+                    } else it.videoSettings.fps
+                    val clampedSlowMo = it.videoSettings.isSlowMotion && caps.supportedHighSpeedFps.contains(120)
                     it.copy(
                         capabilities = caps,
                         selectedResolution = chosenRes,
+                        videoSettings = it.videoSettings.copy(
+                            quality = clampedQuality,
+                            fps = clampedFps,
+                            isSlowMotion = clampedSlowMo,
+                            stabilizationEnabled = it.videoSettings.stabilizationEnabled && caps.supportsVideoStabilization
+                        ),
                         errorBanner = null
                     )
                 }
@@ -653,9 +673,77 @@ class CameraViewModel(
                         _uiState.update { it.copy(statusBanner = "Secuencia de intervalómetro ($shots) guardada") }
                     }
 
-                    // Night multi-frame stacking (respecting low-RAM devices)
+                    // Genuine Camera2 RAW_SENSOR + DngCreator capture
+                    state.mode == CaptureMode.RAW ||
+                        state.outputFormat == OutputImageFormat.DNG ||
+                        (state.outputFormat == OutputImageFormat.RAW_PLUS_JPEG &&
+                            state.mode != CaptureMode.HDR &&
+                            state.mode != CaptureMode.NIGHT &&
+                            state.mode != CaptureMode.NIGHT_TRIPOD &&
+                            state.mode != CaptureMode.PANORAMA &&
+                            state.mode != CaptureMode.MULTI_EXPOSURE &&
+                            state.mode != CaptureMode.LONG_EXPOSURE) -> {
+                        if (!state.capabilities.supportsRawDng) {
+                            if (state.mode == CaptureMode.RAW || state.outputFormat == OutputImageFormat.DNG) {
+                                _uiState.update {
+                                    it.copy(
+                                        errorBanner = "Este sensor no expone captura RAW (DNG) real. Selecciona JPEG, PNG o WebP."
+                                    )
+                                }
+                            } else {
+                                val rawBmp = controller.captureBitmap(appSettings.shutterSoundEnabled)
+                                val savedMeta = finalizeAndSaveCapture(rawBmp, appSettings, "LUM")
+                                rawBmp.recycle()
+                                val (_, savedSize, savedBytes) = savedMeta
+                                _uiState.update {
+                                    it.copy(statusBanner = "JPEG ${savedSize.width}×${savedSize.height} (${formatBytesLabel(savedBytes)} · sensor sin RAW DNG)")
+                                }
+                            }
+                        } else {
+                            captureAndPersistRealRawDng(
+                                appSettings = appSettings,
+                                includeJpegCompanion = state.outputFormat == OutputImageFormat.RAW_PLUS_JPEG
+                            )
+                        }
+                    }
+
+                    // Computational Multi-Frame HDR when hardware HDR Extension is unavailable
+                    state.mode == CaptureMode.HDR && !state.capabilities.supportsHdrExtension &&
+                        state.capabilities.evRange.upper > state.capabilities.evRange.lower -> {
+                        val evRange = state.capabilities.evRange
+                        val isLowTier = state.deviceProfile?.isLowRamDevice == true ||
+                            state.effectivePerformanceProfile == PerformanceProfile.LOW
+                        val maxSpan = minOf(abs(evRange.lower), evRange.upper).coerceAtLeast(1)
+                        val step = maxSpan.coerceAtMost(2)
+                        val evs = if (isLowTier) listOf(-1, 1) else listOf(-step, 0, step)
+                        val frames = mutableListOf<Bitmap>()
+                        try {
+                            evs.forEachIndexed { idx, ev ->
+                                val clampedEv = ev.coerceIn(evRange.lower, evRange.upper)
+                                _uiState.update { it.copy(captureProgressLabel = "HDR Multifoto ${idx + 1}/${evs.size}") }
+                                frames.add(controller.captureBitmap(idx == 0 && appSettings.shutterSoundEnabled, evOverride = clampedEv))
+                            }
+                            _uiState.update { it.copy(captureProgressLabel = "Fusionando rango dinámico HDR...") }
+                            val merged = ComputationalProcessor.mergeMultiFrameHdr(frames)
+                            frames.forEach { if (!it.isRecycled) it.recycle() }
+                            val (_, savedSz, savedBytes) = finalizeAndSaveCapture(merged, appSettings, "HDR")
+                            _uiState.update { it.copy(statusBanner = "HDR Multifoto ${savedSz.width}×${savedSz.height} (${formatBytesLabel(savedBytes)})") }
+                        } finally {
+                            frames.forEach { if (!it.isRecycled) it.recycle() }
+                            controller.updateLiveProControls(
+                                state.mode,
+                                state.proSettings,
+                                state.capabilities,
+                                state.videoSettings.stabilizationEnabled
+                            )
+                        }
+                    }
+
+                    // Night multi-frame stacking (respecting low-RAM / LOW performance tier)
                     state.mode == CaptureMode.NIGHT || state.mode == CaptureMode.NIGHT_TRIPOD -> {
-                        val maxFrames = if (state.deviceProfile?.isLowRamDevice == true) 2 else state.nightProfile.frameCount.coerceAtMost(5)
+                        val isLowTier = state.deviceProfile?.isLowRamDevice == true ||
+                            state.effectivePerformanceProfile == PerformanceProfile.LOW
+                        val maxFrames = if (isLowTier) 2 else state.nightProfile.frameCount.coerceAtMost(5)
                         val frames = mutableListOf<Bitmap>()
                         for (i in 1..maxFrames) {
                             _uiState.update { it.copy(captureProgressLabel = "Noche: captura $i/$maxFrames") }
@@ -773,6 +861,71 @@ class CameraViewModel(
                 _uiState.update { it.copy(isCapturing = false, captureProgressLabel = null) }
                 refreshSystemStats()
             }
+        }
+    }
+
+    private suspend fun captureAndPersistRealRawDng(
+        appSettings: LuminaAppSettings,
+        includeJpegCompanion: Boolean
+    ) {
+        val state = _uiState.value
+        val cameraId = controller.getActiveCameraId()
+            ?: state.selectedLens?.cameraId
+            ?: run {
+                _uiState.update { it.copy(errorBanner = "No se identificó sensor activo para captura RAW.") }
+                return
+            }
+
+        var companionNote = ""
+        if (includeJpegCompanion) {
+            _uiState.update { it.copy(captureProgressLabel = "Capturando JPEG maestro...") }
+            val jpegBmp = controller.captureBitmap(playSound = false)
+            finalizeAndSaveCapture(jpegBmp, appSettings, "RAW_COMP")
+            if (!jpegBmp.isRecycled) jpegBmp.recycle()
+            companionNote = " + JPEG"
+        }
+
+        _uiState.update { it.copy(captureProgressLabel = "Capturando RAW 12/16-bit (DNG)...") }
+        var tempFile: java.io.File? = null
+        try {
+            val rawResult = controller.captureRawDng(
+                cameraId = cameraId,
+                proSettings = state.proSettings,
+                flashMode = state.flashMode,
+                playSound = appSettings.shutterSoundEnabled
+            )
+            tempFile = rawResult.dngFile
+            val published = StorageManager.publishRawDngFileToMediaStore(
+                context = appContext,
+                tempDngFile = rawResult.dngFile,
+                folderName = appSettings.photoFolderName,
+                filePrefix = "RAW"
+            ).getOrThrow()
+
+            mediaRepo.recordCapturedMedia(
+                uri = published.uri,
+                originalUri = published.uri,
+                displayName = published.uri.lastPathSegment ?: "RAW_${System.currentTimeMillis()}.dng",
+                mimeType = OutputImageFormat.DNG.mimeType,
+                isVideo = false,
+                isRaw = true,
+                isAiEnhanced = false,
+                albumName = appSettings.photoFolderName,
+                captureMode = "RAW DNG",
+                sizeBytes = published.sizeBytes,
+                width = rawResult.width,
+                height = rawResult.height
+            )
+            _uiState.update {
+                it.copy(
+                    lastCapturedUri = published.uri,
+                    lastCapturedIsVideo = false,
+                    statusBanner = "RAW DNG$companionNote ${rawResult.width}×${rawResult.height} (${formatBytesLabel(published.sizeBytes)})"
+                )
+            }
+        } finally {
+            runCatching { tempFile?.delete() }
+            rebindCallback?.invoke()
         }
     }
 

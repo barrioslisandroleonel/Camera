@@ -55,8 +55,10 @@ import com.example.ui.theme.ElevatedCharcoal
 import com.example.ui.theme.IosBlue
 import com.example.ui.theme.IosGreen
 import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.LocalLuminaGlass
 import com.example.ui.theme.SapphireBlue
 import com.example.ui.theme.contrastTextOn
+import com.example.ui.theme.luminaGlassSurface
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -435,12 +437,11 @@ fun ProInstrumentCard(
     rightBadge: String? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val shape = RoundedCornerShape(LocalLuminaGlass.current.cardRadius)
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(MaterialTheme.colorScheme.surface)
-            .border(0.65.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+            .luminaGlassSurface(shape = shape, strong = false)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -781,9 +782,7 @@ fun IosSettingsSection(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(MaterialTheme.colorScheme.surface)
-                .border(0.55.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                .luminaGlassSurface(shape = RoundedCornerShape(16.dp), strong = false)
         ) {
             content()
         }

@@ -1,14 +1,18 @@
 package com.example.camera_pro
 
+import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.params.MeteringRectangle
 import android.hardware.camera2.params.RggbChannelVector
 import androidx.annotation.OptIn
 import androidx.camera.camera2.interop.Camera2CameraControl
+import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.CaptureRequestOptions
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
 import com.example.domain.model.CaptureMode
 import com.example.domain.model.HardwareCapabilities
+import com.example.domain.model.MeteringMode
 import com.example.domain.model.ProManualSettings
 import com.example.domain.model.WhiteBalancePreset
 import kotlin.math.roundToInt
@@ -165,12 +169,29 @@ object ProCameraInteropHelper {
                 options.setCaptureRequestOption(CaptureRequest.LENS_APERTURE, pro.selectedAperture)
             }
 
-            // Stabilization
+            // AE Metering regions (SPOT / CENTER / MATRIX) when AE is active and hardware supports AE regions
+            if (!useManualExposure && caps.maxAeRegions > 0) {
+                val arrayRect = Camera2CameraInfo.from(cam.cameraInfo)
+                    .getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+                if (arrayRect != null && arrayRect.width() > 0 && arrayRect.height() > 0) {
+                    val region = computeMeteringRectangle(pro.meteringMode, arrayRect.width(), arrayRect.height())
+                    options.setCaptureRequestOption(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(region))
+                }
+            }
+
+            // Stabilization (OIS + Video EIS)
             if (caps.supportsOpticalStabilization) {
                 options.setCaptureRequestOption(
                     CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
                     if (videoStabilization) CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
                     else CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF
+                )
+            }
+            if (mode == CaptureMode.VIDEO && caps.supportsVideoStabilization) {
+                options.setCaptureRequestOption(
+                    CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                    if (videoStabilization) CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                    else CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
                 )
             }
 
@@ -186,7 +207,27 @@ object ProCameraInteropHelper {
         }
     }
 
-    private fun kelvinToRggbGains(kelvin: Int, tint: Int): RggbChannelVector {
+    fun computeMeteringRectangle(mode: MeteringMode, arrayWidth: Int, arrayHeight: Int): MeteringRectangle {
+        val w = arrayWidth.coerceAtLeast(100)
+        val h = arrayHeight.coerceAtLeast(100)
+        return when (mode) {
+            MeteringMode.SPOT -> {
+                val rw = (w * 0.18f).roundToInt().coerceAtLeast(16)
+                val rh = (h * 0.18f).roundToInt().coerceAtLeast(16)
+                MeteringRectangle((w - rw) / 2, (h - rh) / 2, rw, rh, MeteringRectangle.METERING_WEIGHT_MAX)
+            }
+            MeteringMode.CENTER -> {
+                val rw = (w * 0.45f).roundToInt().coerceAtLeast(32)
+                val rh = (h * 0.45f).roundToInt().coerceAtLeast(32)
+                MeteringRectangle((w - rw) / 2, (h - rh) / 2, rw, rh, 800)
+            }
+            MeteringMode.MATRIX -> {
+                MeteringRectangle(0, 0, w, h, 500)
+            }
+        }
+    }
+
+    fun kelvinToRggbGains(kelvin: Int, tint: Int): RggbChannelVector {
         val norm = ((kelvin.coerceIn(2400, 9000) - 5500f) / 3500f)
         val r = (1.65f + norm * 0.65f).coerceIn(0.8f, 3.0f)
         val tintAdj = (tint / 100f) * 0.25f

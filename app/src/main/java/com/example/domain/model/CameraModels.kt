@@ -19,6 +19,7 @@ enum class CaptureMode(
 ) {
     SMART_AUTO("Automático Inteligente", "AUTO", "Escena inteligente con HDR y tono adaptativo"),
     PRO("Profesional (PRO)", "PRO", "Control manual de ISO, obturador, enfoque, WB y RAW"),
+    RAW("RAW (DNG)", "RAW", "Negativo digital sin comprimir (solo si el sensor lo soporta)"),
     VIDEO("Vídeo Pro", "VÍDEO", "Grabación Full HD / 4K, FPS variables y estabilización"),
     PORTRAIT("Retrato", "RETRATO", "Segmentación de sujeto y bokeh regulable", true),
     NIGHT("Noche", "NOCHE", "Fusión nocturna multifotograma y baja luminosidad", true),
@@ -166,6 +167,20 @@ enum class VolumeButtonAction(val label: String) {
     SHUTTER("Disparo / Grabar"),
     ZOOM("Zoom"),
     SYSTEM("Volumen sistema")
+}
+
+enum class PerformanceProfile(val label: String, val badge: String, val description: String) {
+    AUTO("Auto", "AUTO", "Ajusta Liquid Glass, HDR y memoria según RAM y temperatura"),
+    LOW("Gama Baja", "BAJA", "Desactiva blur GPU costoso, reduce búferes y protege fluidez"),
+    BALANCED("Equilibrado", "MED", "Efectos translúcidos ligeros y procesamiento equilibrado"),
+    HIGH("Máximo", "ALTA", "Liquid Glass completo, HDR multi-frame y máxima resolución")
+}
+
+enum class HardwareSupportStatus(val label: String) {
+    COMPATIBLE("Compatible"),
+    PARTIAL("Compatible parcial"),
+    NOT_COMPATIBLE("No compatible"),
+    UNVERIFIED_HW("No verificado físicamente")
 }
 
 data class VideoSettingsState(

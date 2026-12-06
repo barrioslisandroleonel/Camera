@@ -2,15 +2,20 @@ package com.example.core
 
 import android.app.ActivityManager
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
+import android.provider.Settings
 import androidx.exifinterface.media.ExifInterface
+import com.example.domain.model.PerformanceProfile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -25,7 +30,10 @@ data class DeviceResourceProfile(
     val recommendedExportMaxDim: Int,
     val thermalSeverityLabel: String,
     val isThermalThrottled: Boolean,
-    val cpuAbi: String
+    val cpuAbi: String,
+    val resolvedPerformanceTier: PerformanceProfile = PerformanceProfile.BALANCED,
+    val batteryPercent: Int = -1,
+    val isReduceMotionSystem: Boolean = false
 )
 
 object MemoryOptimizer {
@@ -67,6 +75,11 @@ object MemoryOptimizer {
         }
 
         val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "armeabi-v7a"
+        val resolvedTier = when {
+            throttled || am?.isLowRamDevice == true || totalMb <= 3200L -> PerformanceProfile.LOW
+            totalMb <= 5500L -> PerformanceProfile.BALANCED
+            else -> PerformanceProfile.HIGH
+        }
 
         return DeviceResourceProfile(
             totalRamMb = totalMb,
@@ -76,8 +89,42 @@ object MemoryOptimizer {
             recommendedExportMaxDim = exportMax,
             thermalSeverityLabel = thermalLabel,
             isThermalThrottled = throttled,
-            cpuAbi = abi
+            cpuAbi = abi,
+            resolvedPerformanceTier = resolvedTier,
+            batteryPercent = readBatteryPercent(context),
+            isReduceMotionSystem = isReduceMotionEnabled(context)
         )
+    }
+
+    fun resolveEffectivePerformanceProfile(
+        requested: PerformanceProfile,
+        device: DeviceResourceProfile?
+    ): PerformanceProfile {
+        if (device == null) return if (requested == PerformanceProfile.AUTO) PerformanceProfile.BALANCED else requested
+        val base = if (requested == PerformanceProfile.AUTO) device.resolvedPerformanceTier else requested
+        return if (device.isThermalThrottled && base == PerformanceProfile.HIGH) {
+            PerformanceProfile.BALANCED
+        } else {
+            base
+        }
+    }
+
+    fun readBatteryPercent(context: Context): Int {
+        val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+        val prop = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+        if (prop in 0..100) return prop
+        val sticky = runCatching {
+            context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull()
+        val level = sticky?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = sticky?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+        return if (level >= 0 && scale > 0) ((level * 100f) / scale).roundToInt().coerceIn(0, 100) else -1
+    }
+
+    fun isReduceMotionEnabled(context: Context): Boolean {
+        return runCatching {
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1.0f) == 0f
+        }.getOrDefault(false)
     }
 
     suspend fun decodeSampledBitmap(

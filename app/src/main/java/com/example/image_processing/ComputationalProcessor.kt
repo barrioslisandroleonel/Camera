@@ -128,6 +128,58 @@ object ComputationalProcessor {
         working
     }
 
+    fun estimateFrameShiftXY(
+        basePixels: IntArray,
+        targetPixels: IntArray,
+        width: Int,
+        height: Int,
+        maxShift: Int = 8
+    ): Pair<Int, Int> {
+        if (width < 40 || height < 40 || basePixels.size != targetPixels.size) return 0 to 0
+        val xStart = (width * 0.25f).roundToInt().coerceAtLeast(maxShift)
+        val xEnd = (width * 0.75f).roundToInt().coerceAtMost(width - maxShift - 1)
+        val yStart = (height * 0.25f).roundToInt().coerceAtLeast(maxShift)
+        val yEnd = (height * 0.75f).roundToInt().coerceAtMost(height - maxShift - 1)
+        val stepX = ((xEnd - xStart) / 24).coerceAtLeast(2)
+        val stepY = ((yEnd - yStart) / 24).coerceAtLeast(2)
+
+        var bestDx = 0
+        var bestDy = 0
+        var bestSad = Long.MAX_VALUE
+        var bestDistSq = Int.MAX_VALUE
+
+        for (dy in -maxShift..maxShift step 2) {
+            for (dx in -maxShift..maxShift step 2) {
+                var sad = 0L
+                var samples = 0
+                var y = yStart
+                while (y < yEnd) {
+                    val baseRow = y * width
+                    val targetRow = (y + dy) * width
+                    var x = xStart
+                    while (x < xEnd) {
+                        val bp = basePixels[baseRow + x]
+                        val tp = targetPixels[targetRow + (x + dx)]
+                        val bL = ((bp shr 16) and 0xFF) * 3 + ((bp shr 8) and 0xFF) * 6 + (bp and 0xFF)
+                        val tL = ((tp shr 16) and 0xFF) * 3 + ((tp shr 8) and 0xFF) * 6 + (tp and 0xFF)
+                        sad += abs(bL - tL)
+                        samples++
+                        x += stepX
+                    }
+                    y += stepY
+                }
+                val distSq = dx * dx + dy * dy
+                if (samples > 0 && (sad < bestSad || (sad == bestSad && distSq < bestDistSq))) {
+                    bestSad = sad
+                    bestDx = dx
+                    bestDy = dy
+                    bestDistSq = distSq
+                }
+            }
+        }
+        return bestDx to bestDy
+    }
+
     suspend fun stackNightFrames(
         frames: List<Bitmap>,
         profile: NightProfile
@@ -143,16 +195,26 @@ object ComputationalProcessor {
         val rAcc = IntArray(w * h)
         val gAcc = IntArray(w * h)
         val bAcc = IntArray(w * h)
+        val basePixels = IntArray(w * h)
+        base.getPixels(basePixels, 0, w, 0, 0, w, h)
         val rowPixels = IntArray(w * h)
 
-        for (frame in frames) {
+        frames.forEachIndexed { frameIdx, frame ->
             val scaled = if (frame.width == w && frame.height == h) frame else Bitmap.createScaledBitmap(frame, w, h, true)
             scaled.getPixels(rowPixels, 0, w, 0, 0, w, h)
-            for (i in rowPixels.indices) {
-                val p = rowPixels[i]
-                rAcc[i] += (p shr 16) and 0xFF
-                gAcc[i] += (p shr 8) and 0xFF
-                bAcc[i] += p and 0xFF
+            val (dx, dy) = if (frameIdx == 0) 0 to 0 else estimateFrameShiftXY(basePixels, rowPixels, w, h, maxShift = 8)
+            for (y in 0 until h) {
+                val sy = (y + dy).coerceIn(0, h - 1)
+                val outRow = y * w
+                val srcRow = sy * w
+                for (x in 0 until w) {
+                    val sx = (x + dx).coerceIn(0, w - 1)
+                    val p = rowPixels[srcRow + sx]
+                    val idx = outRow + x
+                    rAcc[idx] += (p shr 16) and 0xFF
+                    gAcc[idx] += (p shr 8) and 0xFF
+                    bAcc[idx] += p and 0xFF
+                }
             }
             if (scaled !== frame && !scaled.isRecycled) scaled.recycle()
         }
@@ -186,6 +248,70 @@ object ComputationalProcessor {
         val sharpened = applyUnsharpMask(stacked, 0.22f)
         if (sharpened !== stacked && !stacked.isRecycled) stacked.recycle()
         sharpened
+    }
+
+    /**
+     * Multi-frame exposure fusion HDR (Mertens well-exposedness weights + translational frame alignment).
+     */
+    suspend fun mergeMultiFrameHdr(frames: List<Bitmap>): Bitmap = withContext(Dispatchers.Default) {
+        if (frames.isEmpty()) throw IllegalArgumentException("No frames for HDR merge")
+        if (frames.size == 1) {
+            return@withContext applyLocalToneMapping(frames.first(), shadowLift = 0.30f, highlightCompress = 0.28f, localContrast = 0.16f)
+        }
+        val ref = frames[frames.size / 2]
+        val w = ref.width
+        val h = ref.height
+        val refPixels = IntArray(w * h)
+        ref.getPixels(refPixels, 0, w, 0, 0, w, h)
+
+        val rSum = FloatArray(w * h)
+        val gSum = FloatArray(w * h)
+        val bSum = FloatArray(w * h)
+        val wSum = FloatArray(w * h)
+        val rowPixels = IntArray(w * h)
+
+        frames.forEachIndexed { idx, frame ->
+            val scaled = if (frame.width == w && frame.height == h) frame else Bitmap.createScaledBitmap(frame, w, h, true)
+            scaled.getPixels(rowPixels, 0, w, 0, 0, w, h)
+            val (dx, dy) = if (idx == frames.size / 2) 0 to 0 else estimateFrameShiftXY(refPixels, rowPixels, w, h, maxShift = 8)
+
+            for (y in 0 until h) {
+                val sy = (y + dy).coerceIn(0, h - 1)
+                val outRow = y * w
+                val srcRow = sy * w
+                for (x in 0 until w) {
+                    val sx = (x + dx).coerceIn(0, w - 1)
+                    val p = rowPixels[srcRow + sx]
+                    val r = ((p shr 16) and 0xFF) / 255f
+                    val g = ((p shr 8) and 0xFF) / 255f
+                    val b = (p and 0xFF) / 255f
+                    val luma = 0.299f * r + 0.587f * g + 0.114f * b
+                    val diff = luma - 0.5f
+                    // Mertens-style Gaussian well-exposedness weight + small floor to avoid zero division
+                    val weight = kotlin.math.exp(-(diff * diff) / 0.125f) + 0.04f
+                    val dst = outRow + x
+                    rSum[dst] += r * weight
+                    gSum[dst] += g * weight
+                    bSum[dst] += b * weight
+                    wSum[dst] += weight
+                }
+            }
+            if (scaled !== frame && !scaled.isRecycled) scaled.recycle()
+        }
+
+        val outPixels = IntArray(w * h)
+        for (i in outPixels.indices) {
+            val invW = 1f / wSum[i].coerceAtLeast(0.0001f)
+            val r = (rSum[i] * invW).coerceIn(0f, 1f)
+            val g = (gSum[i] * invW).coerceIn(0f, 1f)
+            val b = (bSum[i] * invW).coerceIn(0f, 1f)
+            outPixels[i] = Color.rgb((r * 255f).roundToInt(), (g * 255f).roundToInt(), (b * 255f).roundToInt())
+        }
+        val fused = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        fused.setPixels(outPixels, 0, w, 0, 0, w, h)
+        val refined = applyLocalToneMapping(fused, shadowLift = 0.16f, highlightCompress = 0.14f, localContrast = 0.12f)
+        if (refined !== fused && !fused.isRecycled) fused.recycle()
+        refined
     }
 
     suspend fun blendMultipleExposure(first: Bitmap, second: Bitmap): Bitmap = withContext(Dispatchers.Default) {

@@ -6,6 +6,7 @@ import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -49,6 +50,7 @@ import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Videocam
@@ -120,9 +122,11 @@ import com.example.ui.theme.DeepInstrumentBlack
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.EmeraldFocus
 import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.LocalLuminaGlass
 import com.example.ui.theme.ObsidianBlack
 import com.example.ui.theme.PanelGlassStrong
 import com.example.ui.theme.SapphireBlue
+import com.example.ui.theme.luminaGlassSurface
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
@@ -135,7 +139,9 @@ fun CameraScreen(
     cameraViewModel: CameraViewModel,
     appSettings: LuminaAppSettings,
     onOpenGallery: () -> Unit,
+    onOpenSettings: () -> Unit = {},
     onOpenEditor: (Uri?) -> Unit,
+    onToggleSimpleMode: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -212,7 +218,8 @@ fun CameraScreen(
     var previewW by remember { mutableFloatStateOf(1f) }
     var previewH by remember { mutableFloatStateOf(1f) }
     var showResolutionMenu by remember { mutableStateOf(false) }
-    var selectedProTab by remember { mutableStateOf(ProParameterTab.ISO) }
+    var selectedProTab by remember { mutableStateOf(ProParameterTab.EXPOSURE) }
+    val glass = LocalLuminaGlass.current
 
     LaunchedEffect(bindTrigger, lifecycleOwner, previewViewRef) {
         val pv = previewViewRef ?: return@LaunchedEffect
@@ -400,9 +407,8 @@ fun CameraScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(PanelGlassStrong, RoundedCornerShape(16.dp))
-                    .border(0.8.dp, BezelHairline, RoundedCornerShape(16.dp))
-                    .padding(horizontal = 6.dp, vertical = 3.dp),
+                    .luminaGlassSurface(shape = RoundedCornerShape(18.dp), strong = true)
+                    .padding(horizontal = 4.dp, vertical = 3.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -648,6 +654,32 @@ fun CameraScreen(
                     }
                 }
 
+                // Quick Simple / Pro UI toggle pill
+                Text(
+                    text = if (appSettings.minimalistUi) "SIMPLE" else "PRO",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = JetBrainsMonoFamily,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = if (appSettings.minimalistUi) EmeraldFocus else AmberPro,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(
+                            (if (appSettings.minimalistUi) EmeraldFocus else AmberPro).copy(alpha = 0.14f)
+                        )
+                        .border(
+                            0.7.dp,
+                            (if (appSettings.minimalistUi) EmeraldFocus else AmberPro).copy(alpha = 0.5f),
+                            RoundedCornerShape(8.dp)
+                        )
+                        .clickable {
+                            performHaptic(HapticFeedbackType.TextHandleMove)
+                            onToggleSimpleMode()
+                        }
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                        .testTag("simple_pro_mode_pill")
+                )
+
                 // Grid Overlay menu
                 Box {
                     IconButton(
@@ -675,6 +707,20 @@ fun CameraScreen(
                         }
                     }
                 }
+
+                IconButton(
+                    onClick = {
+                        performHaptic(HapticFeedbackType.TextHandleMove)
+                        onOpenSettings()
+                    },
+                    modifier = Modifier.minimumInteractiveComponentSize().testTag("camera_settings_button")
+                ) {
+                    Icon(
+                        Icons.Default.Settings,
+                        contentDescription = "Ajustes",
+                        tint = Color.White.copy(alpha = 0.88f)
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(6.dp))
@@ -697,7 +743,7 @@ fun CameraScreen(
                         value = isoText,
                         accentColor = if (pro.autoIso) Color.White else AmberPro,
                         onClick = {
-                            selectedProTab = ProParameterTab.ISO
+                            selectedProTab = ProParameterTab.EXPOSURE
                             if (!uiState.showProDrawer && uiState.mode != CaptureMode.PRO) cameraViewModel.toggleProDrawer()
                         }
                     )
@@ -706,7 +752,7 @@ fun CameraScreen(
                         value = shutterText,
                         accentColor = if (pro.autoShutter) Color.White else AmberPro,
                         onClick = {
-                            selectedProTab = ProParameterTab.SHUTTER
+                            selectedProTab = ProParameterTab.EXPOSURE
                             if (!uiState.showProDrawer && uiState.mode != CaptureMode.PRO) cameraViewModel.toggleProDrawer()
                         }
                     )
@@ -715,7 +761,7 @@ fun CameraScreen(
                         value = evText,
                         accentColor = if (pro.evIndex == 0) Color.White else AmberPro,
                         onClick = {
-                            selectedProTab = ProParameterTab.EV
+                            selectedProTab = ProParameterTab.EXPOSURE
                             if (!uiState.showProDrawer && uiState.mode != CaptureMode.PRO) cameraViewModel.toggleProDrawer()
                         }
                     )
@@ -724,7 +770,7 @@ fun CameraScreen(
                         value = wbText,
                         accentColor = if (pro.whiteBalancePreset == WhiteBalancePreset.AUTO) Color.White else AmberPro,
                         onClick = {
-                            selectedProTab = ProParameterTab.WB
+                            selectedProTab = ProParameterTab.COLOR
                             if (!uiState.showProDrawer && uiState.mode != CaptureMode.PRO) cameraViewModel.toggleProDrawer()
                         }
                     )
@@ -732,7 +778,11 @@ fun CameraScreen(
                         ProTelemetryPill(
                             label = "ÓPTICA",
                             value = String.format(Locale.US, "%.0fmm f/%.1f", lens.focalLengthMm, lens.aperture),
-                            accentColor = SapphireBlue
+                            accentColor = SapphireBlue,
+                            onClick = {
+                                selectedProTab = ProParameterTab.OPTICS
+                                if (!uiState.showProDrawer && uiState.mode != CaptureMode.PRO) cameraViewModel.toggleProDrawer()
+                            }
                         )
                     }
                     if (pro.focusMagnifyEnabled) {
@@ -771,6 +821,17 @@ fun CameraScreen(
                             fontSize = 9.sp
                         )
                         uiState.deviceProfile?.let { dev ->
+                            if (dev.batteryPercent >= 0) {
+                                Text(
+                                    text = " • BAT ${dev.batteryPercent}%",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    color = if (dev.batteryPercent <= 15) CrimsonAlert else EmeraldFocus,
+                                    fontSize = 9.sp
+                                )
+                            }
                             if (dev.isThermalThrottled) {
                                 Text(
                                     text = " • TEMP ${dev.thermalSeverityLabel}",
@@ -908,6 +969,10 @@ fun CameraScreen(
                     onSelectTab = { selectedProTab = it },
                     onUpdatePro = cameraViewModel::updateProSettings,
                     onResetAuto = cameraViewModel::resetProSettingsToAuto,
+                    availableLenses = uiState.availableLenses,
+                    selectedLens = uiState.selectedLens,
+                    zoomRatio = uiState.zoomRatio,
+                    onSelectLens = cameraViewModel::selectLens,
                     modifier = Modifier.padding(bottom = 8.dp)
                 )
             }
@@ -1085,27 +1150,29 @@ fun CameraScreen(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            val defaultBarModes = remember {
-                setOf(
-                    CaptureMode.VIDEO,
-                    CaptureMode.SMART_AUTO,
-                    CaptureMode.PORTRAIT,
-                    CaptureMode.NIGHT,
-                    CaptureMode.PRO,
-                    CaptureMode.HDR,
-                    CaptureMode.PANORAMA
-                )
+            val defaultBarModes = remember(uiState.capabilities.supportsRawDng) {
+                buildSet {
+                    add(CaptureMode.VIDEO)
+                    add(CaptureMode.SMART_AUTO)
+                    add(CaptureMode.PORTRAIT)
+                    add(CaptureMode.NIGHT)
+                    add(CaptureMode.PRO)
+                    if (uiState.capabilities.supportsRawDng) add(CaptureMode.RAW)
+                    add(CaptureMode.HDR)
+                    add(CaptureMode.PANORAMA)
+                }
             }
-            val primaryModes = remember(uiState.mode) {
+            val primaryModes = remember(uiState.mode, uiState.capabilities.supportsRawDng) {
                 val base = mutableListOf(
                     CaptureMode.VIDEO,
                     CaptureMode.SMART_AUTO,
                     CaptureMode.PORTRAIT,
                     CaptureMode.NIGHT,
-                    CaptureMode.PRO,
-                    CaptureMode.HDR,
-                    CaptureMode.PANORAMA
+                    CaptureMode.PRO
                 )
+                if (uiState.capabilities.supportsRawDng) base.add(CaptureMode.RAW)
+                base.add(CaptureMode.HDR)
+                base.add(CaptureMode.PANORAMA)
                 if (uiState.mode !in base) base.add(2, uiState.mode)
                 base.toList()
             }
@@ -1291,17 +1358,20 @@ fun CameraScreen(
                     targetValue = when {
                         isVideo -> CinemaRecRed
                         uiState.mode == CaptureMode.NIGHT || uiState.mode == CaptureMode.NIGHT_TRIPOD -> SapphireBlue
-                        uiState.mode == CaptureMode.PRO -> AmberPro
+                        uiState.mode == CaptureMode.PRO || uiState.mode == CaptureMode.RAW -> AmberPro
                         else -> Color.White
                     },
+                    animationSpec = tween(durationMillis = glass.animDurationMs(220)),
                     label = "shutterColor"
                 )
                 val innerRadius by animateDpAsState(
                     targetValue = if (isVideo && uiState.isRecordingVideo) 9.dp else 32.dp,
+                    animationSpec = tween(durationMillis = glass.animDurationMs(180)),
                     label = "shutterShape"
                 )
                 val innerSize by animateDpAsState(
                     targetValue = if (isVideo && uiState.isRecordingVideo) 30.dp else 58.dp,
+                    animationSpec = tween(durationMillis = glass.animDurationMs(180)),
                     label = "shutterSize"
                 )
 

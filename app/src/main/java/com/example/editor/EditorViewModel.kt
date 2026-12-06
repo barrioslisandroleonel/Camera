@@ -12,6 +12,7 @@ import com.example.core.OutputImageFormat
 import com.example.core.StorageManager
 import com.example.data.local.preferences.LuminaAppSettings
 import com.example.data.repository.MediaRepository
+import com.example.domain.model.BlendLayerMode
 import com.example.domain.model.EditorAdjustments
 import com.example.domain.model.FilterCategory
 import com.example.domain.model.FilterDefinition
@@ -524,11 +525,15 @@ class EditorViewModel(
     private suspend fun createCollageSafe(uris: List<Uri>): Bitmap? =
         PhotoEditorEngine.createCollage(appContext, uris)
 
-    fun blendWithOverlayUri(overlayUri: Uri) {
+    fun blendWithOverlayUri(
+        overlayUri: Uri,
+        alpha: Float = 0.5f,
+        mode: BlendLayerMode = BlendLayerMode.LIGHTEN
+    ) {
         val base = _uiState.value.previewSourceBitmap ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(isRendering = true, errorMessage = null) }
-            val blended = PhotoEditorEngine.blendImages(appContext, base, overlayUri, 0.5f)
+            val blended = PhotoEditorEngine.blendImages(appContext, base, overlayUri, alpha, mode)
             if (blended != null) {
                 val masterUri = runCatching {
                     StorageManager.saveBitmapNonDestructiveOriginal(appContext, blended, prefix = "BLEND")
@@ -541,7 +546,7 @@ class EditorViewModel(
                         renderedPreviewBitmap = blended,
                         lastExportedUri = null,
                         isRendering = false,
-                        statusMessage = "Imágenes combinadas"
+                        statusMessage = "Capa combinada (${mode.label} · ${(alpha * 100).toInt()}%)"
                     )
                 }
                 scheduleRender()

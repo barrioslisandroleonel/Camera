@@ -12,6 +12,7 @@ import android.media.FaceDetector
 import android.net.Uri
 import com.example.core.MemoryOptimizer
 import com.example.domain.model.BackgroundStudioEffect
+import com.example.domain.model.BlendLayerMode
 import com.example.domain.model.EditorAdjustments
 import com.example.domain.model.FilterDefinition
 import com.example.domain.model.FrameStyle
@@ -210,6 +211,12 @@ object PhotoEditorEngine {
             working = warped
         }
 
+        if (abs(adj.lensDistortion) > 0.01f) {
+            val undistorted = applyLensDistortionCorrection(working, adj.lensDistortion)
+            if (undistorted !== working && working !== source && !working.isRecycled) working.recycle()
+            working = undistorted
+        }
+
         val l = (adj.cropLeft.coerceIn(0f, 0.9f) * working.width).roundToInt()
         val t = (adj.cropTop.coerceIn(0f, 0.9f) * working.height).roundToInt()
         val r = (adj.cropRight.coerceIn(adj.cropLeft + 0.1f, 1f) * working.width).roundToInt()
@@ -241,6 +248,37 @@ object PhotoEditorEngine {
             working = cropped
         }
         return working
+    }
+
+    fun applyLensDistortionCorrection(source: Bitmap, k: Float): Bitmap {
+        val w = source.width
+        val h = source.height
+        val srcPx = IntArray(w * h)
+        val dstPx = IntArray(w * h)
+        source.getPixels(srcPx, 0, w, 0, 0, w, h)
+
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val invHalfW = 1f / cx.coerceAtLeast(1f)
+        val invHalfH = 1f / cy.coerceAtLeast(1f)
+        val kClamped = k.coerceIn(-0.45f, 0.45f)
+
+        for (y in 0 until h) {
+            val ny = (y - cy) * invHalfH
+            val ny2 = ny * ny
+            val row = y * w
+            for (x in 0 until w) {
+                val nx = (x - cx) * invHalfW
+                val r2 = (nx * nx + ny2).coerceAtMost(2f)
+                val factor = 1f + kClamped * r2
+                val sx = (cx + nx * factor * cx).roundToInt().coerceIn(0, w - 1)
+                val sy = (cy + ny * factor * cy).roundToInt().coerceIn(0, h - 1)
+                dstPx[row + x] = srcPx[sy * w + sx]
+            }
+        }
+        return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+            setPixels(dstPx, 0, w, 0, 0, w, h)
+        }
     }
 
     private fun applyPixelAdjustments(
@@ -296,9 +334,9 @@ object PhotoEditorEngine {
                 var g = (((p shr 8) and 0xFF) / 255f) * expMul + brightness
                 var b = ((p and 0xFF) / 255f) * expMul + brightness
 
-                r += temperature * 0.14f + tint * 0.05f
-                g -= tint * 0.10f
-                b -= temperature * 0.14f + tint * 0.05f
+                r += temperature * 0.14f + tint * 0.05f + adjustments.colorBalanceCyanRed * 0.22f
+                g -= tint * 0.10f - adjustments.colorBalanceMagentaGreen * 0.22f
+                b -= temperature * 0.14f + tint * 0.05f - adjustments.colorBalanceYellowBlue * 0.22f
 
                 val effContrast = contrast + dehaze * 0.25f
                 r = (r - 0.5f) * effContrast + 0.5f - dehaze * 0.06f
@@ -671,17 +709,25 @@ object PhotoEditorEngine {
         context: Context,
         baseBitmap: Bitmap,
         overlayUri: Uri,
-        alpha: Float = 0.5f
+        alpha: Float = 0.5f,
+        mode: BlendLayerMode = BlendLayerMode.LIGHTEN
     ): Bitmap? = withContext(Dispatchers.IO) {
         val overlay = MemoryOptimizer.decodeSampledBitmap(context, overlayUri, max(baseBitmap.width, baseBitmap.height))
             ?: return@withContext null
         val scaledOverlay = Bitmap.createScaledBitmap(overlay, baseBitmap.width, baseBitmap.height, true)
         if (scaledOverlay !== overlay && !overlay.isRecycled) overlay.recycle()
+        val pdMode = when (mode) {
+            BlendLayerMode.LIGHTEN -> PorterDuff.Mode.LIGHTEN
+            BlendLayerMode.SCREEN -> PorterDuff.Mode.SCREEN
+            BlendLayerMode.OVERLAY -> PorterDuff.Mode.OVERLAY
+            BlendLayerMode.MULTIPLY -> PorterDuff.Mode.MULTIPLY
+            BlendLayerMode.NORMAL -> PorterDuff.Mode.SRC_OVER
+        }
         val out = baseBitmap.copy(Bitmap.Config.ARGB_8888, true)
         val canvas = Canvas(out)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             this.alpha = (alpha.coerceIn(0.05f, 1f) * 255).roundToInt()
-            xfermode = PorterDuffXfermode(PorterDuff.Mode.LIGHTEN)
+            xfermode = PorterDuffXfermode(pdMode)
         }
         canvas.drawBitmap(scaledOverlay, 0f, 0f, paint)
         if (!scaledOverlay.isRecycled) scaledOverlay.recycle()

@@ -44,9 +44,12 @@ import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Compare
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Face
+import androidx.compose.material.icons.filled.Flare
+import androidx.compose.material.icons.filled.Grain
 import androidx.compose.material.icons.filled.Hd
 import androidx.compose.material.icons.filled.HistoryEdu
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Security
@@ -85,6 +88,7 @@ import com.example.core.OutputImageFormat
 import com.example.data.local.preferences.LuminaAppSettings
 import com.example.domain.model.AiEnhancementPreset
 import com.example.domain.model.AiOperationState
+import com.example.domain.model.AiReconstructionOrigin
 import com.example.domain.model.AiStudioTool
 import com.example.domain.model.EditorAdjustments
 import com.example.ui.common.ImageCoordinateUtils
@@ -107,6 +111,7 @@ import com.example.ui.theme.IosOrange
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.PanelGlassStrong
 import com.example.ui.theme.SapphireBlue
+import com.example.ui.theme.luminaGlassSurface
 import kotlin.math.roundToInt
 
 @Composable
@@ -140,8 +145,7 @@ fun AiStudioScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface)
-                .border(0.75.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                .luminaGlassSurface(shape = RoundedCornerShape(0.dp), strong = true)
                 .windowInsetsPadding(WindowInsets.statusBars)
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -221,8 +225,7 @@ fun AiStudioScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface)
-                .border(0.75.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                .luminaGlassSurface(shape = RoundedCornerShape(0.dp), strong = false)
                 .padding(horizontal = 10.dp, vertical = 7.dp),
             verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
@@ -433,11 +436,22 @@ fun AiStudioScreen(
             when (val op = uiState.operationState) {
                 is AiOperationState.Error -> {
                     ProInstrumentCard(
-                        title = "Error de Operación IA",
-                        kicker = "DIAGNÓSTICO",
+                        title = if (op.appCheckFailed) "App Check / Autenticación Gemini" else "Error de Operación IA",
+                        kicker = if (op.appCheckFailed) "DIAGNÓSTICO APP CHECK" else "DIAGNÓSTICO",
                         accentColor = CrimsonAlert
                     ) {
                         Text(text = op.message, style = MaterialTheme.typography.bodySmall, color = CrimsonAlert)
+                        if (op.localFallbackAvailable) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            ProStudioButton(
+                                text = "Ejecutar Motor Local Offline",
+                                icon = Icons.Default.AutoFixHigh,
+                                isPrimary = true,
+                                enabled = uiState.sourceBitmap != null,
+                                onClick = { viewModel.runLocalFallbackForCurrentTool() },
+                                modifier = Modifier.fillMaxWidth().testTag("ai_local_fallback_button")
+                            )
+                        }
                     }
                 }
                 is AiOperationState.Success -> {
@@ -447,13 +461,43 @@ fun AiStudioScreen(
                         accentColor = EmeraldFocus,
                         rightBadge = op.diagnostic?.let { "${it.overallScore}/100" }
                     ) {
-                        if (op.isEstimatedReconstruction) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            val originColor = when (op.reconstructionOrigin) {
+                                AiReconstructionOrigin.OPTICAL_LOCAL_RECOVERY -> EmeraldFocus
+                                AiReconstructionOrigin.COMPUTATIONAL_HYBRID -> SapphireBlue
+                                AiReconstructionOrigin.GENERATIVE_RECONSTRUCTED -> AmberPro
+                            }
                             ProTelemetryPill(
-                                label = "AVISO",
-                                value = "DETALLES FINOS ESTIMADOS POR IA",
-                                dotColor = AmberPro,
-                                accentColor = AmberPro
+                                label = "ORIGEN",
+                                value = op.reconstructionOrigin.badgeText,
+                                dotColor = originColor,
+                                accentColor = originColor
                             )
+                            op.processingTimeMs?.let { ms ->
+                                ProTelemetryPill(
+                                    label = "TIEMPO",
+                                    value = "$ms ms",
+                                    accentColor = SapphireBlue
+                                )
+                            }
+                            if (op.outputWidth != null && op.outputHeight != null) {
+                                ProTelemetryPill(
+                                    label = "RESOLUCIÓN",
+                                    value = "${op.outputWidth}×${op.outputHeight}",
+                                    accentColor = Color.White
+                                )
+                            }
+                            if (op.isEstimatedReconstruction && op.reconstructionOrigin != AiReconstructionOrigin.GENERATIVE_RECONSTRUCTED) {
+                                ProTelemetryPill(
+                                    label = "AVISO",
+                                    value = "DETALLES FINOS ESTIMADOS",
+                                    dotColor = AmberPro,
+                                    accentColor = AmberPro
+                                )
+                            }
                         }
                         op.diagnostic?.let { d ->
                             Row(
@@ -821,6 +865,119 @@ fun AiStudioScreen(
                     }
                 }
 
+                AiStudioTool.COLORIZATION -> {
+                    ProInstrumentCard(title = "AI Colorización", kicker = "RECONSTRUCCIÓN CROMÁTICA", accentColor = IosOrange) {
+                        ProTactileSlider(
+                            label = "Calidez Orgánica",
+                            value = uiState.colorizeWarmth,
+                            valueRange = 0f..1f,
+                            neutralValue = 0.35f,
+                            valueFormatter = { "${(it * 100).roundToInt()}%" },
+                            accentColor = IosOrange,
+                            onDarkCanvas = false,
+                            onValueChange = { viewModel.setColorizeParams(it, uiState.colorizeVibrance) }
+                        )
+                        ProTactileSlider(
+                            label = "Riqueza de Color",
+                            value = uiState.colorizeVibrance,
+                            valueRange = 0.1f..1.2f,
+                            neutralValue = 0.55f,
+                            valueFormatter = { "${(it * 100).roundToInt()}%" },
+                            accentColor = AmberPro,
+                            onDarkCanvas = false,
+                            onValueChange = { viewModel.setColorizeParams(uiState.colorizeWarmth, it) }
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ProStudioButton(
+                                text = "Colorizar Local",
+                                enabled = uiState.sourceBitmap != null,
+                                onClick = { viewModel.runColorization(false, appSettings) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            ProStudioButton(
+                                text = "Colorizar Gemini",
+                                icon = Icons.Default.AutoAwesome,
+                                isPrimary = true,
+                                enabled = uiState.sourceBitmap != null,
+                                onClick = { viewModel.runColorization(true, appSettings) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+
+                AiStudioTool.LIGHT_CORRECTION -> {
+                    ProInstrumentCard(title = "AI Luz y Rango", kicker = "REILUMINACIÓN COMPUTACIONAL", accentColor = AmberPro) {
+                        ProTactileSlider(
+                            label = "Relleno de Sombras",
+                            value = uiState.lightFillStrength,
+                            valueRange = 0f..1f,
+                            neutralValue = 0.45f,
+                            valueFormatter = { "${(it * 100).roundToInt()}%" },
+                            accentColor = AmberPro,
+                            onDarkCanvas = false,
+                            onValueChange = { viewModel.setLightCorrectionParams(it, uiState.lightHighlightRecover) }
+                        )
+                        ProTactileSlider(
+                            label = "Control Altas Luces",
+                            value = uiState.lightHighlightRecover,
+                            valueRange = 0f..1f,
+                            neutralValue = 0.35f,
+                            valueFormatter = { "${(it * 100).roundToInt()}%" },
+                            accentColor = SapphireBlue,
+                            onDarkCanvas = false,
+                            onValueChange = { viewModel.setLightCorrectionParams(uiState.lightFillStrength, it) }
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ProStudioButton(
+                                text = "Corregir Local",
+                                enabled = uiState.sourceBitmap != null,
+                                onClick = { viewModel.runLightCorrection(false, appSettings) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            ProStudioButton(
+                                text = "Reiluminar Gemini",
+                                icon = Icons.Default.AutoAwesome,
+                                isPrimary = true,
+                                enabled = uiState.sourceBitmap != null,
+                                onClick = { viewModel.runLightCorrection(true, appSettings) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+
+                AiStudioTool.DETAIL_RECOVERY -> {
+                    ProInstrumentCard(title = "AI Detalle Pro", kicker = "MICROTEXTURAS SIN HALOS", accentColor = EmeraldFocus) {
+                        ProTactileSlider(
+                            label = "Recuperación Multiescala",
+                            value = uiState.detailRecoveryStrength,
+                            valueRange = 0.1f..1f,
+                            neutralValue = 0.6f,
+                            valueFormatter = { "${(it * 100).roundToInt()}%" },
+                            accentColor = EmeraldFocus,
+                            onDarkCanvas = false,
+                            onValueChange = viewModel::setDetailRecoveryStrength
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ProStudioButton(
+                                text = "Detalle Óptico Local",
+                                enabled = uiState.sourceBitmap != null,
+                                onClick = { viewModel.runDetailRecovery(false, appSettings) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            ProStudioButton(
+                                text = "Detalle Gemini",
+                                icon = Icons.Default.AutoAwesome,
+                                isPrimary = true,
+                                enabled = uiState.sourceBitmap != null,
+                                onClick = { viewModel.runDetailRecovery(true, appSettings) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+
                 AiStudioTool.GENERATIVE_EDIT -> {
                     ProInstrumentCard(title = "Edición Generativa", kicker = "INSTRUCCIÓN DIRIGIDA", accentColor = ElectricViolet) {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
@@ -947,25 +1104,41 @@ private enum class AiToolGroup(
     val accentColor: Color,
     val tools: List<AiStudioTool>
 ) {
-    DEVELOP(
-        label = "Revelado",
+    ENHANCE(
+        label = "Mejora",
         accentColor = SapphireBlue,
-        tools = listOf(AiStudioTool.AUTO_ENHANCE, AiStudioTool.DEBLUR_PRO, AiStudioTool.SUPER_RES, AiStudioTool.DENOISE)
+        tools = listOf(
+            AiStudioTool.AUTO_ENHANCE,
+            AiStudioTool.DEBLUR_PRO,
+            AiStudioTool.SUPER_RES,
+            AiStudioTool.DENOISE,
+            AiStudioTool.LIGHT_CORRECTION,
+            AiStudioTool.DETAIL_RECOVERY
+        )
     ),
-    STUDIO(
-        label = "Estudio",
+    RESTORE(
+        label = "Restauración",
+        accentColor = EmeraldFocus,
+        tools = listOf(
+            AiStudioTool.PHOTO_RESTORE,
+            AiStudioTool.COLORIZATION,
+            AiStudioTool.PORTRAIT_AI
+        )
+    ),
+    EDIT(
+        label = "Edición",
         accentColor = IosIndigo,
-        tools = listOf(AiStudioTool.PORTRAIT_AI, AiStudioTool.OBJECT_REMOVER, AiStudioTool.BACKGROUND_STUDIO, AiStudioTool.PHOTO_RESTORE)
-    ),
-    GEMINI(
-        label = "Gemini",
-        accentColor = IosOrange,
-        tools = listOf(AiStudioTool.GENERATIVE_EDIT, AiStudioTool.ASSISTANT_CHAT)
+        tools = listOf(
+            AiStudioTool.OBJECT_REMOVER,
+            AiStudioTool.BACKGROUND_STUDIO,
+            AiStudioTool.GENERATIVE_EDIT,
+            AiStudioTool.ASSISTANT_CHAT
+        )
     );
 
     companion object {
         fun forTool(tool: AiStudioTool): AiToolGroup =
-            entries.firstOrNull { tool in it.tools } ?: DEVELOP
+            entries.firstOrNull { tool in it.tools } ?: ENHANCE
     }
 }
 
@@ -978,6 +1151,9 @@ private fun toolIconFor(tool: AiStudioTool): ImageVector = when (tool) {
     AiStudioTool.OBJECT_REMOVER -> Icons.Default.Brush
     AiStudioTool.BACKGROUND_STUDIO -> Icons.Default.Layers
     AiStudioTool.PHOTO_RESTORE -> Icons.Default.HistoryEdu
+    AiStudioTool.COLORIZATION -> Icons.Default.Palette
+    AiStudioTool.LIGHT_CORRECTION -> Icons.Default.Flare
+    AiStudioTool.DETAIL_RECOVERY -> Icons.Default.Grain
     AiStudioTool.GENERATIVE_EDIT -> Icons.Default.AutoFixHigh
     AiStudioTool.ASSISTANT_CHAT -> Icons.Default.Chat
 }
@@ -985,5 +1161,5 @@ private fun toolIconFor(tool: AiStudioTool): ImageVector = when (tool) {
 private fun toolBadgeFor(tool: AiStudioTool): String = when (tool) {
     AiStudioTool.DENOISE -> "LOCAL"
     AiStudioTool.GENERATIVE_EDIT, AiStudioTool.ASSISTANT_CHAT -> "GEMINI"
-    else -> "HYBRID"
+    else -> "LOCAL/IA"
 }

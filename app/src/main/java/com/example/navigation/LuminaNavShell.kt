@@ -3,6 +3,8 @@ package com.example.navigation
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -42,6 +44,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -61,6 +64,7 @@ import com.example.ui.camera.CameraScreen
 import com.example.ui.editor.EditorScreen
 import com.example.ui.gallery.GalleryScreen
 import com.example.ui.settings.SettingsScreen
+import com.example.ui.theme.LocalLuminaGlass
 
 @Composable
 fun LuminaNavShell(
@@ -115,17 +119,27 @@ fun LuminaNavShell(
         currentSection = AppSection.AI_STUDIO
     }
 
+    val glass = LocalLuminaGlass.current
+
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
             if (!useNavRail) {
-                Column {
+                Column(
+                    modifier = Modifier.background(
+                        if (glass.enabled) {
+                            Brush.verticalGradient(listOf(glass.surfaceTop.copy(alpha = 0.90f), glass.surfaceBottom.copy(alpha = 0.96f)))
+                        } else {
+                            Brush.verticalGradient(listOf(glass.surfaceSolid, glass.surfaceSolid))
+                        }
+                    )
+                ) {
                     HorizontalDivider(
-                        thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+                        thickness = 0.65.dp,
+                        color = glass.hairlineBorder
                     )
                     NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                        containerColor = Color.Transparent,
                         tonalElevation = 0.dp,
                         windowInsets = WindowInsets.navigationBars
                     ) {
@@ -217,18 +231,26 @@ fun LuminaNavShell(
             }
 
             Box(modifier = Modifier.weight(1f).fillMaxSize()) {
-                Crossfade(targetState = currentSection, label = "sectionTransition") { section ->
+                Crossfade(
+                    targetState = currentSection,
+                    animationSpec = tween(durationMillis = glass.animDurationMs(220)),
+                    label = "sectionTransition"
+                ) { section ->
                     when (section) {
                         AppSection.CAMERA -> CameraScreen(
                             cameraViewModel = cameraViewModel,
                             appSettings = appSettings,
                             onOpenGallery = { currentSection = AppSection.GALLERY },
+                            onOpenSettings = { currentSection = AppSection.SETTINGS },
                             onOpenEditor = { uri ->
                                 if (uri != null) {
                                     openInEditor(uri, uri)
                                 } else {
                                     currentSection = AppSection.EDITOR
                                 }
+                            },
+                            onToggleSimpleMode = {
+                                gallerySettingsViewModel.updateSettings { it.copy(minimalistUi = !it.minimalistUi) }
                             }
                         )
                         AppSection.GALLERY -> GalleryScreen(
