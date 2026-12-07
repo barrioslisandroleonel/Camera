@@ -3,6 +3,7 @@ package com.example.ui.camera
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,14 +13,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Exposure
 import androidx.compose.material.icons.filled.Grain
 import androidx.compose.material.icons.filled.Iso
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
@@ -28,6 +32,8 @@ import androidx.compose.material.icons.filled.ShutterSpeed
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -35,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -69,11 +76,11 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 enum class ProParameterTab(val label: String) {
-    EXPOSURE("EXPOSICIÓN"),
-    FOCUS("ENFOQUE"),
-    COLOR("COLOR"),
-    METERING("MEDICIÓN"),
-    OPTICS("ÓPTICA")
+    EXPOSURE("Exposición"),
+    FOCUS("Enfoque"),
+    COLOR("Color"),
+    METERING("Medición"),
+    OPTICS("Óptica")
 }
 
 @Composable
@@ -89,6 +96,7 @@ fun ProManualControlDeck(
     selectedLens: CameraLensInfo? = null,
     zoomRatio: Float = 1f,
     onSelectLens: (CameraLensInfo) -> Unit = {},
+    onClose: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val hasAnyOverride = !pro.autoIso || !pro.autoShutter || !pro.autoFocus ||
@@ -97,10 +105,80 @@ fun ProManualControlDeck(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .luminaGlassSurface(shape = RoundedCornerShape(20.dp), strong = true)
-            .padding(12.dp)
+            .luminaGlassSurface(shape = RoundedCornerShape(22.dp), strong = true)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
-        // 5-Category Hardware Dial Tabs + Quick Auto Reset
+        // iOS Sheet Drag Handle + Quick Header
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .pointerInput(onClose) {
+                    var dragY = 0f
+                    detectVerticalDragGestures(
+                        onDragStart = { dragY = 0f },
+                        onVerticalDrag = { _, delta -> dragY += delta },
+                        onDragEnd = {
+                            if (dragY > 45f) onClose()
+                        }
+                    )
+                }
+                .padding(bottom = 6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .width(36.dp)
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.28f))
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Controles Pro",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = Color.White
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (hasAnyOverride) {
+                        Text(
+                            text = "Auto",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = EmeraldFocus,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(EmeraldFocus.copy(alpha = 0.16f))
+                                .clickable { onResetAuto() }
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onClose,
+                        modifier = Modifier
+                            .size(28.dp)
+                            .background(Color.White.copy(alpha = 0.10f), CircleShape)
+                            .testTag("pro_drawer_close_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.KeyboardArrowDown,
+                            contentDescription = "Cerrar controles Pro",
+                            tint = Color.White.copy(alpha = 0.85f),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // 5-Category iOS Pill Tabs
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -108,15 +186,6 @@ fun ProManualControlDeck(
             horizontalArrangement = Arrangement.spacedBy(7.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (hasAnyOverride) {
-                ProHardwarePill(
-                    label = "AUTO",
-                    selected = false,
-                    onClick = onResetAuto,
-                    accentColor = EmeraldFocus,
-                    onDarkCanvas = true
-                )
-            }
             ProParameterTab.entries.forEach { tab ->
                 val active = tab == selectedTab
                 val isManualModified = when (tab) {
@@ -130,29 +199,29 @@ fun ProManualControlDeck(
                     ProParameterTab.EXPOSURE -> when {
                         !pro.autoIso -> "ISO ${pro.iso}"
                         !pro.autoShutter -> ProCameraInteropHelper.formatShutterSpeed(pro.shutterTimeNs)
-                        pro.evIndex != 0 -> String.format(Locale.US, "%+.1fEV", pro.evIndex * caps.evStep)
-                        else -> "AUTO"
+                        pro.evIndex != 0 -> String.format(Locale.US, "%+.1f EV", pro.evIndex * caps.evStep)
+                        else -> "Auto"
                     }
-                    ProParameterTab.FOCUS -> if (pro.autoFocus) "AF" else "MF"
-                    ProParameterTab.COLOR -> if (pro.whiteBalancePreset == WhiteBalancePreset.CUSTOM) "${pro.kelvinTemp}K" else pro.whiteBalancePreset.label.uppercase()
-                    ProParameterTab.METERING -> if (pro.bracketingEnabled) "BRK" else if (pro.intervalometerEnabled) "INT" else pro.meteringMode.label.uppercase()
+                    ProParameterTab.FOCUS -> if (pro.autoFocus) "AF" else "Manual"
+                    ProParameterTab.COLOR -> if (pro.whiteBalancePreset == WhiteBalancePreset.CUSTOM) "${pro.kelvinTemp}K" else pro.whiteBalancePreset.label
+                    ProParameterTab.METERING -> if (pro.bracketingEnabled) "Bracketing" else if (pro.intervalometerEnabled) "Intervalo" else pro.meteringMode.label
                     ProParameterTab.OPTICS -> selectedLens?.label ?: String.format(Locale.US, "%.1f×", zoomRatio)
                 }
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(14.dp))
                         .background(
-                            if (active) SapphireBlue.copy(alpha = 0.24f) else AnodizedButtonBg.copy(alpha = 0.65f)
+                            if (active) SapphireBlue.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.07f)
                         )
                         .border(
-                            width = if (active) 1.2.dp else 0.75.dp,
+                            width = if (active) 0.9.dp else 0.55.dp,
                             color = when {
-                                active -> SapphireBlue
-                                isManualModified -> AmberPro.copy(alpha = 0.65f)
-                                else -> BezelHairline
+                                active -> SapphireBlue.copy(alpha = 0.85f)
+                                isManualModified -> AmberPro.copy(alpha = 0.55f)
+                                else -> Color.White.copy(alpha = 0.12f)
                             },
-                            shape = RoundedCornerShape(12.dp)
+                            shape = RoundedCornerShape(14.dp)
                         )
                         .clickable { onSelectTab(tab) }
                         .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -160,16 +229,15 @@ fun ProManualControlDeck(
                 ) {
                     Text(
                         text = tab.label,
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                        color = if (active) Color.White else Color.White.copy(alpha = 0.62f),
-                        fontSize = 8.sp
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = if (active) Color.White else Color.White.copy(alpha = 0.68f),
+                        fontSize = 10.sp
                     )
                     Text(
                         text = summary,
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = JetBrainsMonoFamily,
                             fontFeatureSettings = "tnum",
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.SemiBold
                         ),
                         color = when {
                             active -> SapphireBlue
@@ -505,10 +573,9 @@ fun ProManualControlDeck(
             ProParameterTab.OPTICS -> {
                 if (availableLenses.isNotEmpty()) {
                     Text(
-                        "LENTES FÍSICAS DISPONIBLES",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                        color = Color.White.copy(alpha = 0.65f),
-                        fontSize = 9.sp
+                        "Lentes físicas disponibles",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White.copy(alpha = 0.78f)
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Row(
@@ -582,9 +649,8 @@ fun NightModeSubPanel(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(PanelGlassStrong, RoundedCornerShape(16.dp))
-            .border(0.8.dp, SapphireBlue.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
-            .padding(12.dp),
+            .luminaGlassSurface(shape = RoundedCornerShape(20.dp), strong = true)
+            .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
@@ -642,9 +708,8 @@ fun PortraitControlSubPanel(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(PanelGlassStrong, RoundedCornerShape(16.dp))
-            .border(0.8.dp, BezelHairline, RoundedCornerShape(16.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .luminaGlassSurface(shape = RoundedCornerShape(20.dp), strong = true)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         Row(
@@ -653,10 +718,9 @@ fun PortraitControlSubPanel(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                "ÓPTICA DE RETRATO",
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                color = Color.White.copy(alpha = 0.72f),
-                fontSize = 10.sp
+                "Retrato",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = Color.White
             )
             ProTelemetryPill(
                 label = "DIAFRAGMA",
@@ -708,9 +772,8 @@ fun VideoControlSubPanel(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(PanelGlassStrong, RoundedCornerShape(16.dp))
-            .border(0.8.dp, if (isRecording) CinemaRecRed.copy(alpha = 0.6f) else BezelHairline, RoundedCornerShape(16.dp))
-            .padding(10.dp),
+            .luminaGlassSurface(shape = RoundedCornerShape(20.dp), strong = true)
+            .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
@@ -718,15 +781,14 @@ fun VideoControlSubPanel(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            ProTelemetryPill(
-                label = if (video.isTimeLapse) "T-LAPSE" else "CINE",
-                value = if (video.isTimeLapse) {
-                    "INTERVALO ${video.timeLapseIntervalSec}s • FOTO"
+            Text(
+                text = if (video.isTimeLapse) {
+                    "Time-Lapse · ${video.timeLapseIntervalSec}s"
                 } else {
-                    "${video.quality.name} • ${video.fps}FPS • ${video.bitrateMbps}Mbps"
+                    "${video.quality.label} · ${video.fps} fps · ${video.bitrateMbps} Mbps"
                 },
-                dotColor = if (isRecording) CinemaRecRed else EmeraldFocus,
-                accentColor = Color.White
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = if (isRecording) CinemaRecRed else Color.White
             )
             LiveAudioVuMeter(
                 amplitude = audioAmplitude,
@@ -734,10 +796,10 @@ fun VideoControlSubPanel(
             )
         }
         Text(
-            text = "RESOLUCIÓN Y FRECUENCIA",
-            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-            color = Color.White.copy(alpha = 0.65f),
-            fontSize = 9.sp
+            text = "Resolución y frecuencia",
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White.copy(alpha = 0.72f),
+            fontSize = 11.sp
         )
         Row(
             modifier = Modifier
@@ -803,10 +865,10 @@ fun VideoControlSubPanel(
             }
         }
         Text(
-            text = "CALIDAD (BITRATE), ESTABILIZACIÓN Y AUDIO",
-            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-            color = Color.White.copy(alpha = 0.65f),
-            fontSize = 9.sp
+            text = "Bitrate, estabilización y audio",
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White.copy(alpha = 0.72f),
+            fontSize = 11.sp
         )
         Row(
             modifier = Modifier

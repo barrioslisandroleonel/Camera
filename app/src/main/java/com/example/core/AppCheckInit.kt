@@ -8,6 +8,9 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
 import com.google.firebase.appcheck.recaptcha.RecaptchaAppCheckProviderFactory
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 
@@ -34,10 +37,29 @@ data class AppCheckStatusReport(
     val detailMessage: String = ""
 )
 
+data class AppCheckVerificationResult(
+    val localTokenIssued: Boolean,
+    val localMessage: String,
+    val providerStatus: AppCheckProviderStatus,
+    val serverVerified: Boolean? = null,
+    val serverMessage: String = ""
+)
+
 object AppCheckDiagnostics {
-    @Volatile
-    var lastReport: AppCheckStatusReport = AppCheckStatusReport()
-        internal set
+    const val DEBUG_REGISTRATION_GUIDE: String =
+        "Para usar Gemini remoto en una compilación Debug fuera de Firebase Test/AI Studio: " +
+            "ejecuta 'adb logcat | grep DebugAppCheckProvider' para ver el UUID temporal en el dispositivo " +
+            "y regístralo en Firebase Console > App Check > Apps > Manage debug tokens. " +
+            "En compilaciones Release usa Play Integrity / reCAPTCHA Enterprise sin tokens locales."
+
+    private val _reportFlow = MutableStateFlow(AppCheckStatusReport())
+    val reportFlow: StateFlow<AppCheckStatusReport> = _reportFlow.asStateFlow()
+
+    var lastReport: AppCheckStatusReport
+        get() = _reportFlow.value
+        internal set(value) {
+            _reportFlow.value = value
+        }
 }
 
 fun configureAppCheck(context: Context, intent: Intent?) {
@@ -59,7 +81,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                 prefs.edit()
                     .putString(DEBUG_SECRET_KEY, debugToken)
                     .commit()
-                Log.d(TAG, "App Check debug secret configured successfully.")
+                Log.d(TAG, "App Check debug secret configured from launch Intent.")
             } else {
                 Log.w(TAG, "No debug token found in Intent extra.")
             }
@@ -74,19 +96,19 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                     status = AppCheckProviderStatus.DEBUG_HARNESS_TOKEN,
                     isDebugBuild = true,
                     hasIntentOrStoredToken = true,
-                    detailMessage = "Token Debug recibido por Intent y persistido síncronamente."
+                    detailMessage = "Token Debug recibido por Intent y almacenado síncronamente."
                 )
                 hasStoredTokenBefore -> AppCheckStatusReport(
                     status = AppCheckProviderStatus.DEBUG_LOCAL_SECRET,
                     isDebugBuild = true,
                     hasIntentOrStoredToken = true,
-                    detailMessage = "Proveedor Debug activo con secreto local previo. Si falla con HTTP 403 al instalar el APK fuera del entorno autorizado, registra el token Debug en Firebase App Check o usa el motor local."
+                    detailMessage = "Proveedor Debug activo con secreto local. Un token emitido localmente solo será aceptado por Gemini si su UUID está autorizado en Firebase Console (HTTP 403 en caso contrario)."
                 )
                 else -> AppCheckStatusReport(
                     status = AppCheckProviderStatus.DEBUG_LOCAL_SECRET,
                     isDebugBuild = true,
                     hasIntentOrStoredToken = false,
-                    detailMessage = "APK Debug iniciado sin Intent token externo. DebugAppCheckProviderFactory generará un token local (requiere registro en Firebase Console para llamadas remotas Gemini; todas las funciones locales siguen operativas)."
+                    detailMessage = "Proveedor Debug activo sin token externo previo. Si el servidor rechaza con HTTP 403, registra el token Debug en Firebase Console o usa los motores locales sin conexión."
                 )
             }
         } else {
@@ -140,12 +162,17 @@ suspend fun verifyAppCheckTokenHealth(): Pair<Boolean, String> = suspendCancella
             .addOnSuccessListener { token ->
                 if (cont.isActive) {
                     val ok = !token.token.isNullOrBlank()
-                    cont.resume(ok to if (ok) "Token App Check emitido correctamente." else "Token App Check vacío.")
+                    val statusNote = if (BuildConfig.DEBUG) {
+                        "Token Debug emitido localmente (requiere registro en Firebase App Check para validación en servidor)."
+                    } else {
+                        "Token App Check emitido localmente."
+                    }
+                    cont.resume(ok to if (ok) statusNote else "Token App Check vacío.")
                 }
             }
             .addOnFailureListener { e ->
                 if (cont.isActive) {
-                    cont.resume(false to (e.localizedMessage ?: "No se pudo validar el token de App Check."))
+                    cont.resume(false to (e.localizedMessage ?: "No se pudo emitir el token local de App Check."))
                 }
             }
     } catch (e: Exception) {

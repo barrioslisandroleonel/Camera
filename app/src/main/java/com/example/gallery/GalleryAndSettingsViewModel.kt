@@ -4,10 +4,16 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai_studio.LuminaAiRepository
+import com.example.core.AppCheckDiagnostics
+import com.example.core.AppCheckStatusReport
+import com.example.core.AppCheckVerificationResult
 import com.example.core.ExifMetadataHelper
+import com.example.core.MemoryOptimizer
 import com.example.core.PhotoExifInfo
 import com.example.core.StorageManager
 import com.example.core.StorageStatus
+import com.example.core.verifyAppCheckTokenHealth
 import com.example.data.local.db.AiHistoryEntity
 import com.example.data.local.db.AlbumEntity
 import com.example.data.local.preferences.LuminaAppSettings
@@ -20,6 +26,7 @@ import com.example.domain.model.ProManualSettings
 import com.example.domain.model.UserCameraProfile
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -28,6 +35,12 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+
+data class DiagnosticCheckState(
+    val isRunning: Boolean = false,
+    val lastVerification: AppCheckVerificationResult? = null,
+    val checkedAtMillis: Long? = null
+)
 
 data class GalleryFilterState(
     val category: GalleryCategory = GalleryCategory.ALL,
@@ -108,8 +121,61 @@ class GalleryAndSettingsViewModel(
     private val _storageStatus = MutableStateFlow(StorageManager.queryAvailableStorage(appContext))
     val storageStatus: StateFlow<StorageStatus> = _storageStatus.asStateFlow()
 
+    val appCheckReport: StateFlow<AppCheckStatusReport> = AppCheckDiagnostics.reportFlow
+
+    private val _diagnosticCheckState = MutableStateFlow(DiagnosticCheckState())
+    val diagnosticCheckState: StateFlow<DiagnosticCheckState> = _diagnosticCheckState.asStateFlow()
+
     private val _tempClearedMessage = MutableStateFlow<String?>(null)
     val tempClearedMessage: StateFlow<String?> = _tempClearedMessage.asStateFlow()
+
+    fun runFullGeminiAndAppCheckDiagnostic() {
+        if (_diagnosticCheckState.value.isRunning) return
+        viewModelScope.launch {
+            _diagnosticCheckState.value = DiagnosticCheckState(isRunning = true)
+            val report = AppCheckDiagnostics.lastReport
+            val (localOk, localMsg) = verifyAppCheckTokenHealth()
+            val hasNet = MemoryOptimizer.isNetworkAvailable(appContext)
+            if (!hasNet) {
+                _diagnosticCheckState.value = DiagnosticCheckState(
+                    isRunning = false,
+                    lastVerification = AppCheckVerificationResult(
+                        localTokenIssued = localOk,
+                        localMessage = localMsg,
+                        providerStatus = report.status,
+                        serverVerified = false,
+                        serverMessage = "Sin conexión a Internet; no se pudo probar la respuesta remota de Gemini. Los motores locales funcionan con normalidad."
+                    ),
+                    checkedAtMillis = System.currentTimeMillis()
+                )
+                return@launch
+            }
+            val aiRepo = LuminaAiRepository()
+            val remoteResult = try {
+                aiRepo.verifyRemoteGeminiConnectivity()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+            val serverOk = remoteResult.isSuccess
+            val serverMsg = remoteResult.fold(
+                onSuccess = { it },
+                onFailure = { LuminaAiRepository.classifyAiFailure(it).userMessage }
+            )
+            _diagnosticCheckState.value = DiagnosticCheckState(
+                isRunning = false,
+                lastVerification = AppCheckVerificationResult(
+                    localTokenIssued = localOk,
+                    localMessage = localMsg,
+                    providerStatus = report.status,
+                    serverVerified = serverOk,
+                    serverMessage = serverMsg
+                ),
+                checkedAtMillis = System.currentTimeMillis()
+            )
+        }
+    }
 
     fun setCategory(cat: GalleryCategory) = _filterState.update { it.copy(category = cat, selectedIds = emptySet()) }
     fun setSortOrder(order: GallerySortOrder) = _filterState.update { it.copy(sortOrder = order) }

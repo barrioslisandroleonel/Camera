@@ -133,12 +133,14 @@ fun SettingsScreen(
     val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     val aiHistory by viewModel.aiHistory.collectAsStateWithLifecycle()
     val tempMsg by viewModel.tempClearedMessage.collectAsStateWithLifecycle()
+    val appCheckReport by viewModel.appCheckReport.collectAsStateWithLifecycle()
+    val diagState by viewModel.diagnosticCheckState.collectAsStateWithLifecycle()
     val deviceProfile = remember { MemoryOptimizer.inspectDeviceProfile(context) }
 
     var newProfileName by remember { mutableStateOf("") }
     var showAiHistoryDialog by remember { mutableStateOf(false) }
     var showResetConfirmDialog by remember { mutableStateOf(false) }
-    var selectedSection by remember { mutableStateOf(SettingsCategoryFilter.ALL) }
+    var selectedSection by remember { mutableStateOf(SettingsCategoryFilter.GENERAL) }
 
     var localJpegQuality by remember { mutableFloatStateOf(settings.jpegQuality.toFloat()) }
     var localExportQuality by remember { mutableFloatStateOf(settings.exportQuality.toFloat()) }
@@ -164,100 +166,50 @@ fun SettingsScreen(
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-        // Large iOS Settings Title + Segmented Category Filter
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Column(modifier = Modifier.padding(horizontal = 2.dp)) {
-                Text(
-                    "LUMINA PRO CAMERA",
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily, letterSpacing = 0.8.sp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 10.sp
-                )
-                Text(
-                    "Ajustes",
-                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onBackground
-                )
-            }
-
-            IosSegmentedControl(
-                options = SettingsCategoryFilter.entries.map { it.label },
-                selectedIndex = SettingsCategoryFilter.entries.indexOf(selectedSection),
-                onSelect = { idx -> selectedSection = SettingsCategoryFilter.entries[idx] },
-                testTags = SettingsCategoryFilter.entries.map { "settings_cat_${it.name.lowercase()}" }
+        // Large iOS Settings Title + Scrollable 7-Category Selector
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(
+                "Ajustes",
+                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.padding(horizontal = 2.dp)
             )
-        }
 
-        // 0. Hardware & Storage Telemetry
-        if (selectedSection == SettingsCategoryFilter.ALL || selectedSection == SettingsCategoryFilter.AI_SYSTEM) {
-            IosSettingsSection(
-                header = "Hardware y Almacenamiento",
-                footer = "ABIs soportadas: ${Build.SUPPORTED_ABIS.joinToString(", ")}"
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            IosSettingsIconBadge(icon = Icons.Default.Memory, backgroundColor = IosBlue)
-                            Text("Estado del Dispositivo", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
-                        }
-                        ProTelemetryPill(label = "ABI", value = deviceProfile.cpuAbi.uppercase(), accentColor = IosBlue)
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        ProTelemetryPill(label = "RAM", value = "${deviceProfile.totalRamMb} MB", dotColor = IosGreen, accentColor = Color.White)
-                        ProTelemetryPill(label = "VISOR", value = "${deviceProfile.recommendedPreviewMaxDim}px", accentColor = IosBlue)
-                        if (deviceProfile.batteryPercent >= 0) {
-                            ProTelemetryPill(
-                                label = "BAT",
-                                value = "${deviceProfile.batteryPercent}%",
-                                dotColor = if (deviceProfile.batteryPercent <= 15) IosRed else IosGreen,
-                                accentColor = Color.White
-                            )
-                        }
-                        ProTelemetryPill(
-                            label = "TEMP",
-                            value = deviceProfile.thermalSeverityLabel,
-                            dotColor = if (deviceProfile.isThermalThrottled) IosRed else IosGreen,
-                            accentColor = if (deviceProfile.isThermalThrottled) IosRed else IosGreen
-                        )
-                        val effPerf = MemoryOptimizer.resolveEffectivePerformanceProfile(settings.performanceProfile, deviceProfile)
-                        ProTelemetryPill(
-                            label = "PERFIL",
-                            value = effPerf.label.uppercase(),
-                            accentColor = IosYellow
-                        )
-                    }
-                    val storageFraction = if (storage.totalBytes > 0L) {
-                        (storage.freeBytes.toFloat() / storage.totalBytes.toFloat()).coerceIn(0f, 1f)
-                    } else 0.5f
-                    ProScoreGaugeBar(
-                        label = "Espacio libre (~${storage.estimatedPhotosRemaining} fotos est.)",
-                        scoreText = storage.formattedFree,
-                        fraction = storageFraction,
-                        accentColor = IosBlue
+                SettingsCategoryFilter.entries.forEach { cat ->
+                    ProHardwarePill(
+                        label = cat.label,
+                        selected = selectedSection == cat,
+                        onClick = { selectedSection = cat },
+                        accentColor = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.testTag("settings_cat_${cat.name.lowercase()}")
                     )
                 }
-                IosSettingsDivider()
+            }
+        }
+
+        // 0. General (Storage folders, Editor export defaults & Maintenance)
+        if (selectedSection == SettingsCategoryFilter.GENERAL) {
+            IosSettingsSection(
+                header = "Carpetas de Guardado",
+                footer = "Las capturas nuevas se guardan en las carpetas configuradas dentro de la galería del dispositivo."
+            ) {
                 Column(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("Carpetas de Guardado en Galería", style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         OutlinedTextField(
                             value = settings.photoFolderName,
                             onValueChange = { txt -> viewModel.updateSettings { it.copy(photoFolderName = txt.ifBlank { "LuminaPro" }) } },
                             label = { Text("Carpeta Fotos") },
                             singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.weight(1f)
                         )
                         OutlinedTextField(
@@ -265,15 +217,71 @@ fun SettingsScreen(
                             onValueChange = { txt -> viewModel.updateSettings { it.copy(videoFolderName = txt.ifBlank { "LuminaProVideo" }) } },
                             label = { Text("Carpeta Vídeos") },
                             singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.weight(1f)
                         )
                     }
                 }
             }
+
+            IosSettingsSection(header = "Exportación del Editor") {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("Formato predeterminado al exportar", style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium))
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(OutputImageFormat.JPEG, OutputImageFormat.PNG, OutputImageFormat.WEBP, OutputImageFormat.HEIF).forEach { fmt ->
+                            ProHardwarePill(
+                                label = fmt.label,
+                                selected = settings.exportFormat == fmt,
+                                onClick = { viewModel.updateSettings { it.copy(exportFormat = fmt) } },
+                                accentColor = IosBlue
+                            )
+                        }
+                    }
+                    ProTactileSlider(
+                        label = "Calidad de exportación",
+                        value = localExportQuality,
+                        valueRange = 70f..100f,
+                        neutralValue = 95f,
+                        valueFormatter = { "${it.roundToInt()}%" },
+                        accentColor = IosBlue,
+                        onDarkCanvas = false,
+                        onValueChange = { localExportQuality = it },
+                        onValueChangeFinished = {
+                            val q = localExportQuality.roundToInt()
+                            viewModel.updateSettings { it.copy(exportQuality = q) }
+                        }
+                    )
+                }
+            }
+
+            IosSettingsSection(header = "Mantenimiento y Restablecimiento") {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    ProStudioButton(
+                        text = "Limpiar archivos temporales y caché",
+                        icon = Icons.Default.CleaningServices,
+                        isPrimary = true,
+                        onClick = { viewModel.cleanTempStorage() },
+                        modifier = Modifier.fillMaxWidth().testTag("settings_clean_cache_button")
+                    )
+                    ProStudioButton(
+                        text = "Restablecer todos los ajustes",
+                        icon = Icons.Default.RestartAlt,
+                        isDanger = true,
+                        onClick = { showResetConfirmDialog = true },
+                        modifier = Modifier.fillMaxWidth().testTag("settings_reset_all_button")
+                    )
+                }
+            }
         }
 
-        // 1. Photography settings
-        if (selectedSection == SettingsCategoryFilter.ALL || selectedSection == SettingsCategoryFilter.CAMERA) {
+        // 1. Camera settings
+        if (selectedSection == SettingsCategoryFilter.CAMERA) {
             IosSettingsSection(
                 header = "Formato y Calidad de Foto",
                 footer = "El formato RAW + JPEG conserva copia maestra sin pérdidas junto al JPEG ligero."
@@ -540,7 +548,7 @@ fun SettingsScreen(
         }
 
         // 2. Video settings
-        if (selectedSection == SettingsCategoryFilter.ALL || selectedSection == SettingsCategoryFilter.VIDEO) {
+        if (selectedSection == SettingsCategoryFilter.VIDEO) {
             IosSettingsSection(
                 header = "Grabación de Vídeo Cine",
                 footer = "El límite automático detiene la grabación limpiamente al alcanzar el tiempo elegido."
@@ -635,8 +643,8 @@ fun SettingsScreen(
             }
         }
 
-        // 3. Visual, Viewfinder & Export
-        if (selectedSection == SettingsCategoryFilter.ALL || selectedSection == SettingsCategoryFilter.INTERFACE) {
+        // 3. Interface & Performance settings
+        if (selectedSection == SettingsCategoryFilter.INTERFACE) {
             IosSettingsSection(
                 header = "Apariencia e Interfaz iOS",
                 footer = "Oro Óptico y Azul Pro ofrecen el máximo contraste estilo cámara profesional."
@@ -765,45 +773,13 @@ fun SettingsScreen(
                 )
             }
 
-            IosSettingsSection(header = "Exportación del Editor") {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text("Formato predeterminado al exportar", style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium))
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(OutputImageFormat.JPEG, OutputImageFormat.PNG, OutputImageFormat.WEBP, OutputImageFormat.HEIF).forEach { fmt ->
-                            ProHardwarePill(
-                                label = fmt.label,
-                                selected = settings.exportFormat == fmt,
-                                onClick = { viewModel.updateSettings { it.copy(exportFormat = fmt) } },
-                                accentColor = IosBlue
-                            )
-                        }
-                    }
-                    ProTactileSlider(
-                        label = "Calidad de exportación",
-                        value = localExportQuality,
-                        valueRange = 70f..100f,
-                        neutralValue = 95f,
-                        valueFormatter = { "${it.roundToInt()}%" },
-                        accentColor = IosBlue,
-                        onDarkCanvas = false,
-                        onValueChange = { localExportQuality = it },
-                        onValueChangeFinished = {
-                            val q = localExportQuality.roundToInt()
-                            viewModel.updateSettings { it.copy(exportQuality = q) }
-                        }
-                    )
-                }
-            }
         }
 
-        // 4. AI, Privacy & Reset
-        if (selectedSection == SettingsCategoryFilter.ALL || selectedSection == SettingsCategoryFilter.AI_SYSTEM) {
+        // 4. Artificial Intelligence
+        if (selectedSection == SettingsCategoryFilter.AI) {
             IosSettingsSection(
-                header = "Inteligencia Artificial y Privacidad",
-                footer = "Las herramientas remotas de Gemini están protegidas con App Check y conservación local de originales."
+                header = "Motor de Inteligencia Artificial",
+                footer = "Las herramientas locales funcionan sin conexión; Gemini IA se ejecuta bajo demanda cuando solicitas procesamiento en la nube."
             ) {
                 IosSwitchRow(
                     icon = Icons.Default.AutoAwesome,
@@ -817,10 +793,19 @@ fun SettingsScreen(
                     icon = Icons.Default.Memory,
                     iconBgColor = IosBlue,
                     title = "Priorizar procesamiento local",
+                    subtitle = "Usa primero motores locales antes de enviar a Gemini",
                     checked = settings.aiPreferLocalWhenPossible,
                     onCheckedChange = { v -> viewModel.updateSettings { it.copy(aiPreferLocalWhenPossible = v) } }
                 )
-                IosSettingsDivider()
+            }
+        }
+
+        // 5. Privacy & Data Control
+        if (selectedSection == SettingsCategoryFilter.PRIVACY) {
+            IosSettingsSection(
+                header = "Privacidad y Control en la Nube",
+                footer = "Las solicitudes remotas a Gemini se protegen con Firebase App Check y nunca sobrescriben tus originales locales."
+            ) {
                 IosSwitchRow(
                     icon = Icons.Default.CloudUpload,
                     iconBgColor = IosIndigo,
@@ -845,43 +830,6 @@ fun SettingsScreen(
                     onCheckedChange = { v -> viewModel.updateSettings { it.copy(aiPreserveOriginals = v) } }
                 )
                 IosSettingsDivider()
-                val appCheckReport = remember { AppCheckDiagnostics.lastReport }
-                val appCheckDot = when (appCheckReport.status) {
-                    AppCheckProviderStatus.DEBUG_HARNESS_TOKEN, AppCheckProviderStatus.RELEASE_RECAPTCHA -> EmeraldFocus
-                    AppCheckProviderStatus.DEBUG_LOCAL_SECRET -> AmberPro
-                    else -> CinemaRecRed
-                }
-                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Estado Firebase App Check", style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium))
-                        ProTelemetryPill(
-                            label = "",
-                            value = appCheckReport.status.label,
-                            dotColor = appCheckDot,
-                            accentColor = appCheckDot
-                        )
-                    }
-                    if (appCheckReport.detailMessage.isNotBlank()) {
-                        Text(
-                            appCheckReport.detailMessage,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        ProTelemetryPill(label = "CAMERA2 RAW", value = "POR SENSOR", accentColor = IosBlue)
-                        ProTelemetryPill(label = "IA LOCAL", value = "OPERATIVA", dotColor = IosGreen, accentColor = IosGreen)
-                        ProTelemetryPill(label = "HW FÍSICO", value = "PENDIENTE TEST", accentColor = AmberPro)
-                    }
-                }
-                IosSettingsDivider()
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -903,26 +851,155 @@ fun SettingsScreen(
                     )
                 }
             }
+        }
 
-            IosSettingsSection(header = "Mantenimiento y Restablecimiento") {
+        // 6. Diagnostics (Hardware telemetry, Storage, App Check & Live Gemini Connectivity Test)
+        if (selectedSection == SettingsCategoryFilter.DIAGNOSTICS) {
+            IosSettingsSection(
+                header = "Hardware y Almacenamiento",
+                footer = "ABIs soportadas: ${Build.SUPPORTED_ABIS.joinToString(", ")}"
+            ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            IosSettingsIconBadge(icon = Icons.Default.Memory, backgroundColor = IosBlue)
+                            Text("Estado del Dispositivo", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
+                        }
+                        ProTelemetryPill(label = "ABI", value = deviceProfile.cpuAbi.uppercase(), accentColor = IosBlue)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ProTelemetryPill(label = "RAM", value = "${deviceProfile.totalRamMb} MB", dotColor = IosGreen, accentColor = Color.White)
+                        ProTelemetryPill(label = "VISOR", value = "${deviceProfile.recommendedPreviewMaxDim}px", accentColor = IosBlue)
+                        if (deviceProfile.batteryPercent >= 0) {
+                            ProTelemetryPill(
+                                label = "BAT",
+                                value = "${deviceProfile.batteryPercent}%",
+                                dotColor = if (deviceProfile.batteryPercent <= 15) IosRed else IosGreen,
+                                accentColor = Color.White
+                            )
+                        }
+                        ProTelemetryPill(
+                            label = "TEMP",
+                            value = deviceProfile.thermalSeverityLabel,
+                            dotColor = if (deviceProfile.isThermalThrottled) IosRed else IosGreen,
+                            accentColor = if (deviceProfile.isThermalThrottled) IosRed else IosGreen
+                        )
+                        val effPerf = MemoryOptimizer.resolveEffectivePerformanceProfile(settings.performanceProfile, deviceProfile)
+                        ProTelemetryPill(
+                            label = "PERFIL",
+                            value = effPerf.label.uppercase(),
+                            accentColor = IosYellow
+                        )
+                    }
+                    val storageFraction = if (storage.totalBytes > 0L) {
+                        (storage.freeBytes.toFloat() / storage.totalBytes.toFloat()).coerceIn(0f, 1f)
+                    } else 0.5f
+                    ProScoreGaugeBar(
+                        label = "Espacio libre (~${storage.estimatedPhotosRemaining} fotos est.)",
+                        scoreText = storage.formattedFree,
+                        fraction = storageFraction,
+                        accentColor = IosBlue
+                    )
+                }
+            }
+
+            IosSettingsSection(
+                header = "Firebase App Check y Gemini",
+                footer = "En compilaciones Debug sin token registrado en Firebase Console, Gemini remoto puede devolver HTTP 403 mientras el motor local sigue operativo."
+            ) {
+                val appCheckDot = when (appCheckReport.status) {
+                    AppCheckProviderStatus.DEBUG_HARNESS_TOKEN, AppCheckProviderStatus.RELEASE_RECAPTCHA -> EmeraldFocus
+                    AppCheckProviderStatus.DEBUG_LOCAL_SECRET -> AmberPro
+                    else -> CinemaRecRed
+                }
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Proveedor App Check", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
+                        ProTelemetryPill(
+                            label = "",
+                            value = appCheckReport.status.label,
+                            dotColor = appCheckDot,
+                            accentColor = appCheckDot
+                        )
+                    }
+                    if (appCheckReport.detailMessage.isNotBlank()) {
+                        Text(
+                            appCheckReport.detailMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ProTelemetryPill(label = "CAMERA2 RAW", value = "POR SENSOR", accentColor = IosBlue)
+                        ProTelemetryPill(label = "IA LOCAL", value = "OPERATIVA", dotColor = IosGreen, accentColor = IosGreen)
+                    }
                     ProStudioButton(
-                        text = "Limpiar archivos temporales y caché",
-                        icon = Icons.Default.CleaningServices,
+                        text = if (diagState.isRunning) "Probando conexión Gemini..." else "Probar conexión Gemini",
+                        icon = Icons.Default.Security,
                         isPrimary = true,
-                        onClick = { viewModel.cleanTempStorage() },
-                        modifier = Modifier.fillMaxWidth().testTag("settings_clean_cache_button")
+                        enabled = !diagState.isRunning,
+                        onClick = { viewModel.runFullGeminiAndAppCheckDiagnostic() },
+                        modifier = Modifier.fillMaxWidth().testTag("settings_test_gemini_button")
                     )
-                    ProStudioButton(
-                        text = "Restablecer todos los ajustes",
-                        icon = Icons.Default.RestartAlt,
-                        isDanger = true,
-                        onClick = { showResetConfirmDialog = true },
-                        modifier = Modifier.fillMaxWidth().testTag("settings_reset_all_button")
-                    )
+                    diagState.lastVerification?.let { res ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Token local: ${if (res.localTokenIssued) "Emitido" else "Error"} · ${res.localMessage}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (res.localTokenIssued) IosGreen else CinemaRecRed
+                            )
+                            val serverStateText = when (res.serverVerified) {
+                                true -> "Aceptado"
+                                false -> "Rechazado"
+                                null -> "Sin verificar / Sin red"
+                            }
+                            val serverColor = when (res.serverVerified) {
+                                true -> IosGreen
+                                false -> CinemaRecRed
+                                null -> AmberPro
+                            }
+                            Text(
+                                text = "Servidor Gemini: $serverStateText · ${res.serverMessage}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = serverColor
+                            )
+                        }
+                    }
+                    if (appCheckReport.status != AppCheckProviderStatus.RELEASE_RECAPTCHA &&
+                        diagState.lastVerification?.serverVerified != true
+                    ) {
+                        Text(
+                            text = AppCheckDiagnostics.DEBUG_REGISTRATION_GUIDE,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         }
@@ -1000,9 +1077,11 @@ fun SettingsScreen(
 }
 
 private enum class SettingsCategoryFilter(val label: String) {
-    ALL("Todo"),
+    GENERAL("General"),
     CAMERA("Cámara"),
     VIDEO("Vídeo"),
     INTERFACE("Interfaz"),
-    AI_SYSTEM("IA")
+    AI("Inteligencia artificial"),
+    PRIVACY("Privacidad"),
+    DIAGNOSTICS("Diagnóstico")
 }

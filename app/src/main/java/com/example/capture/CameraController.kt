@@ -59,6 +59,8 @@ import com.example.domain.model.VideoSettingsState
 import com.example.permissions.hasPermission
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.Executors
@@ -78,6 +80,7 @@ class CameraController(private val context: Context) {
     private var activeRecording: Recording? = null
 
     private val cameraExecutor = Executors.newSingleThreadExecutor()
+    private val sessionMutex = Mutex()
     private val shutterSound by lazy { MediaActionSound() }
 
     @OptIn(
@@ -96,7 +99,8 @@ class CameraController(private val context: Context) {
         proSettings: ProManualSettings,
         videoSettings: VideoSettingsState,
         onTelemetry: (LiveTelemetry) -> Unit
-    ): HardwareCapabilities = withContext(Dispatchers.Main) {
+    ): HardwareCapabilities = sessionMutex.withLock {
+        withContext(Dispatchers.Main) {
         val provider = cameraProvider ?: suspendCancellableCoroutine<ProcessCameraProvider> { cont ->
             val future = ProcessCameraProvider.getInstance(context)
             future.addListener({
@@ -154,6 +158,10 @@ class CameraController(private val context: Context) {
         }
         val resSelector = resSelectorBuilder.build()
 
+        preview?.surfaceProvider = null
+        imageAnalysis?.clearAnalyzer()
+        provider.unbindAll()
+
         val previewBuilder = Preview.Builder()
             .setResolutionSelector(resSelector)
         preview = previewBuilder.build().apply {
@@ -173,8 +181,6 @@ class CameraController(private val context: Context) {
                 setAnalyzer(cameraExecutor, LiveFrameAnalyzer(onTelemetry))
             }
         imageAnalysis = analysis
-
-        provider.unbindAll()
 
         if (mode == CaptureMode.VIDEO && !videoSettings.isTimeLapse) {
             val quality = when (videoSettings.quality) {
@@ -297,6 +303,7 @@ class CameraController(private val context: Context) {
             )
             return@withContext caps
         }
+        }
     }
 
     @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
@@ -326,8 +333,23 @@ class CameraController(private val context: Context) {
         return runCatching { Camera2CameraInfo.from(info).cameraId }.getOrNull()
     }
 
-    suspend fun unbindAllForExternalCapture() = withContext(Dispatchers.Main) {
-        runCatching { cameraProvider?.unbindAll() }
+    suspend fun unbindAllSafely() = sessionMutex.withLock {
+        withContext(Dispatchers.Main) {
+            runCatching { preview?.surfaceProvider = null }
+            runCatching { imageAnalysis?.clearAnalyzer() }
+            runCatching { cameraProvider?.unbindAll() }
+            camera = null
+            imageCapture = null
+            videoCapture = null
+        }
+    }
+
+    suspend fun unbindAllForExternalCapture() = sessionMutex.withLock {
+        withContext(Dispatchers.Main) {
+            runCatching { preview?.surfaceProvider = null }
+            runCatching { imageAnalysis?.clearAnalyzer() }
+            runCatching { cameraProvider?.unbindAll() }
+        }
     }
 
     suspend fun captureRawDng(

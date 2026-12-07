@@ -15,6 +15,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -46,10 +47,12 @@ import androidx.compose.material.icons.filled.FlashAuto
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.FlashlightOn
-import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Tune
@@ -57,6 +60,7 @@ import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -64,6 +68,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -93,8 +98,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.rememberAsyncImagePainter
+import com.example.camera.CameraPreviewState
 import com.example.camera.CameraViewModel
-import com.example.camera_pro.ProCameraInteropHelper
 import com.example.core.OutputImageFormat
 import com.example.data.local.preferences.LuminaAppSettings
 import com.example.domain.model.AspectRatioOption
@@ -184,25 +189,19 @@ fun CameraScreen(
                 }
                 Spacer(modifier = Modifier.height(16.dp))
                 Text(
-                    "MOTOR ÓPTICO EN ESPERA",
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily, letterSpacing = 1.2.sp),
-                    color = SapphireBlue
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    "Acceso a la cámara requerido",
-                    style = MaterialTheme.typography.headlineSmall,
+                    "Permiso de cámara",
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = Color.White
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    "Lumina AI Camera Pro necesita acceso al sensor de cámara para habilitar el visor CameraX, los controles manuales Camera2 y la captura RAW / Vídeo.",
+                    "Lumina necesita acceso a la cámara para activar el visor, los controles manuales y la grabación de vídeo.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = Color.White.copy(alpha = 0.78f)
                 )
                 Spacer(modifier = Modifier.height(22.dp))
                 ProStudioButton(
-                    text = "Activar Sensor de Cámara",
+                    text = "Permitir acceso",
                     icon = Icons.Default.CameraAlt,
                     isPrimary = true,
                     onClick = permissions.requestCameraPermission,
@@ -220,6 +219,12 @@ fun CameraScreen(
     var showResolutionMenu by remember { mutableStateOf(false) }
     var selectedProTab by remember { mutableStateOf(ProParameterTab.EXPOSURE) }
     val glass = LocalLuminaGlass.current
+
+    DisposableEffect(lifecycleOwner, cameraViewModel) {
+        onDispose {
+            cameraViewModel.onViewfinderDisposed()
+        }
+    }
 
     LaunchedEffect(bindTrigger, lifecycleOwner, previewViewRef) {
         val pv = previewViewRef ?: return@LaunchedEffect
@@ -315,7 +320,7 @@ fun CameraScreen(
                 )
             }
 
-        Box(modifier = previewModifier.clip(RoundedCornerShape(6.dp))) {
+        Box(modifier = previewModifier.clip(RoundedCornerShape(10.dp))) {
             AndroidView(
                 factory = { ctx ->
                     PreviewView(ctx).apply {
@@ -335,12 +340,6 @@ fun CameraScreen(
             val monoMode = uiState.mode == CaptureMode.MONOCHROME
             if (monoMode && uiState.activeFilter == null) {
                 Box(modifier = Modifier.fillMaxSize().background(Color(0x38888888)))
-                ProTelemetryPill(
-                    label = "PERFIL",
-                    value = "B&W MONOCROMO",
-                    accentColor = Color.White,
-                    modifier = Modifier.align(Alignment.BottomStart).padding(12.dp)
-                )
             }
             uiState.activeFilter?.let { filter ->
                 val tintColor = when {
@@ -377,6 +376,79 @@ fun CameraScreen(
                 canAdjustEv = uiState.capabilities.evRange.upper > uiState.capabilities.evRange.lower,
                 onAdjustEvStep = { delta -> cameraViewModel.adjustEvStep(delta) }
             )
+
+            // Explicit Viewfinder Loading / Error Recovery States (prevents silent black screen)
+            when (uiState.previewState) {
+                CameraPreviewState.LOADING -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.45f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier
+                                .luminaGlassSurface(shape = RoundedCornerShape(18.dp), strong = true)
+                                .padding(horizontal = 20.dp, vertical = 14.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(26.dp),
+                                strokeWidth = 2.4.dp,
+                                color = SapphireBlue
+                            )
+                            Text(
+                                text = "Iniciando visor...",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
+                CameraPreviewState.ERROR -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.72f))
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier
+                                .luminaGlassSurface(shape = RoundedCornerShape(22.dp), strong = true)
+                                .padding(20.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CameraAlt,
+                                contentDescription = null,
+                                tint = CrimsonAlert,
+                                modifier = Modifier.size(34.dp)
+                            )
+                            Text(
+                                text = "No se pudo iniciar la cámara",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = Color.White
+                            )
+                            Text(
+                                text = uiState.previewErrorMessage ?: "El sensor no respondió al cambiar de modo.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.78f)
+                            )
+                            ProStudioButton(
+                                text = "Reintentar cámara",
+                                icon = Icons.Default.Refresh,
+                                isPrimary = true,
+                                onClick = { cameraViewModel.retryBindCamera() },
+                                modifier = Modifier.fillMaxWidth().testTag("camera_retry_button")
+                            )
+                        }
+                    }
+                }
+                CameraPreviewState.READY -> Unit
+            }
         }
 
         // Front Camera iOS Retina Fill-Flash pulse during capture
@@ -396,19 +468,20 @@ fun CameraScreen(
             )
         }
 
-        // Top Instrument Control Bar & Optical Telemetry HUD
+        // Clean Minimal iOS Top Bar (Viewfinder remains the hero)
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.statusBars)
-                .padding(horizontal = 10.dp, vertical = 6.dp)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .luminaGlassSurface(shape = RoundedCornerShape(18.dp), strong = true)
-                    .padding(horizontal = 4.dp, vertical = 3.dp),
+                    .luminaGlassSurface(shape = RoundedCornerShape(22.dp), strong = true)
+                    .padding(horizontal = 6.dp, vertical = 3.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -448,86 +521,72 @@ fun CameraScreen(
                             Spacer(modifier = Modifier.width(2.dp))
                             Text(
                                 uiState.timerOption.label,
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                 color = SapphireBlue,
-                                fontSize = 10.sp
+                                fontSize = 11.sp
                             )
                         }
                     }
                 }
 
-                // Aspect ratio machined pill
+                // Aspect ratio capsule
                 val ratios = AspectRatioOption.entries
                 Text(
                     text = uiState.aspectRatio.label,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = JetBrainsMonoFamily,
-                        fontWeight = FontWeight.SemiBold
-                    ),
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = Color.White,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(AnodizedButtonBg.copy(alpha = 0.8f))
-                        .border(0.7.dp, BezelHairline, RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color.White.copy(alpha = 0.12f))
                         .clickable {
                             performHaptic(HapticFeedbackType.TextHandleMove)
                             val next = ratios[(ratios.indexOf(uiState.aspectRatio) + 1) % ratios.size]
                             cameraViewModel.setAspectRatio(next)
                         }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .padding(horizontal = 11.dp, vertical = 6.dp)
                         .testTag("aspect_ratio_button")
                 )
 
-                // Resolution & Output Format / Video Quality pill
+                // Resolution & Format / Video Quality selector
                 Box {
                     val isVideoMode = uiState.mode == CaptureMode.VIDEO
                     val resText = if (isVideoMode) {
                         if (uiState.videoSettings.isTimeLapse) {
-                            "T-LAPSE • ${uiState.videoSettings.timeLapseIntervalSec}s"
+                            "Time-Lapse ${uiState.videoSettings.timeLapseIntervalSec}s"
                         } else {
-                            "${uiState.videoSettings.quality.label.substringBefore(" ")} • ${uiState.videoSettings.fps}P"
+                            "${uiState.videoSettings.quality.label.substringBefore(" ")} · ${uiState.videoSettings.fps}"
                         }
                     } else {
                         uiState.selectedResolution?.let {
                             val mp = (it.width * it.height) / 1_000_000f
-                            val mpLabel = if (mp >= 1f) String.format(Locale.US, "%.0fMP", mp) else "0.3MP"
-                            "$mpLabel • ${appSettings.jpegQuality}% • ${uiState.outputFormat.extension.uppercase()}"
+                            val mpLabel = if (mp >= 1f) String.format(Locale.US, "%.0f MP", mp) else "VGA"
+                            "$mpLabel · ${uiState.outputFormat.extension.uppercase()}"
                         } ?: uiState.outputFormat.extension.uppercase()
                     }
 
                     val isRawFormat = !isVideoMode && (uiState.outputFormat == OutputImageFormat.DNG || uiState.outputFormat == OutputImageFormat.RAW_PLUS_JPEG)
                     Text(
                         text = resText,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = JetBrainsMonoFamily,
+                        style = MaterialTheme.typography.labelMedium.copy(
                             fontFeatureSettings = "tnum",
                             fontWeight = FontWeight.SemiBold
                         ),
                         color = when {
                             isVideoMode -> CinemaRecRed
                             isRawFormat -> AmberPro
-                            else -> SapphireBlue
+                            else -> Color.White
                         },
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(14.dp))
                             .background(
                                 when {
-                                    isVideoMode -> CinemaRecRed.copy(alpha = 0.16f)
-                                    isRawFormat -> AmberPro.copy(alpha = 0.14f)
-                                    else -> SapphireBlue.copy(alpha = 0.14f)
+                                    isVideoMode -> CinemaRecRed.copy(alpha = 0.18f)
+                                    isRawFormat -> AmberPro.copy(alpha = 0.18f)
+                                    else -> Color.White.copy(alpha = 0.12f)
                                 }
                             )
-                            .border(
-                                0.7.dp,
-                                when {
-                                    isVideoMode -> CinemaRecRed.copy(alpha = 0.55f)
-                                    isRawFormat -> AmberPro.copy(alpha = 0.45f)
-                                    else -> SapphireBlue.copy(alpha = 0.45f)
-                                },
-                                RoundedCornerShape(8.dp)
-                            )
                             .clickable { showResolutionMenu = true }
-                            .padding(horizontal = 9.dp, vertical = 6.dp)
+                            .padding(horizontal = 11.dp, vertical = 6.dp)
                             .testTag("resolution_format_button")
                     )
 
@@ -536,8 +595,8 @@ fun CameraScreen(
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        "RESOLUCIÓN DE VÍDEO",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                        "Resolución de vídeo",
+                                        style = MaterialTheme.typography.labelMedium,
                                         color = CinemaRecRed
                                     )
                                 },
@@ -551,9 +610,7 @@ fun CameraScreen(
                                 val selected = uiState.videoSettings.quality == q
                                 DropdownMenuItem(
                                     text = {
-                                        Text(
-                                            "${if (selected) "✓ " else ""}${q.label} (${q.width}×${q.height} · ${q.suggestedBitrateMbps}M)"
-                                        )
+                                        Text("${if (selected) "✓ " else ""}${q.label} (${q.width}×${q.height})")
                                     },
                                     onClick = {
                                         cameraViewModel.updateVideoSettings(
@@ -568,8 +625,8 @@ fun CameraScreen(
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        "RESOLUCIÓN DE FOTO (MP)",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                        "Resolución de foto",
+                                        style = MaterialTheme.typography.labelMedium,
                                         color = SapphireBlue
                                     )
                                 },
@@ -588,18 +645,19 @@ fun CameraScreen(
                                 val selected = uiState.selectedResolution == sz
                                 val mpTxt = if (mp >= 1f) String.format(Locale.US, "%.1f MP", mp) else "0.3 MP"
                                 DropdownMenuItem(
-                                    text = { Text("${if (selected) "✓ " else ""}$tier · ${sz.width}×${sz.height} ($mpTxt)") },
+                                    text = { Text("${if (selected) "✓ " else ""}$tier · $mpTxt") },
                                     onClick = {
                                         cameraViewModel.setOutputResolution(sz)
                                         showResolutionMenu = false
                                     }
                                 )
                             }
+                            HorizontalDivider()
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        "COMPRESIÓN JPEG / WEBP",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                        "Calidad JPEG",
+                                        style = MaterialTheme.typography.labelMedium,
                                         color = AmberPro
                                     )
                                 },
@@ -609,18 +667,19 @@ fun CameraScreen(
                             PhotoQualityPreset.entries.forEach { preset ->
                                 val selected = kotlin.math.abs(appSettings.jpegQuality - preset.jpegQuality) <= 4
                                 DropdownMenuItem(
-                                    text = { Text("${if (selected) "✓ " else ""}Calidad ${preset.label} (${preset.jpegQuality}%)") },
+                                    text = { Text("${if (selected) "✓ " else ""}${preset.label} (${preset.jpegQuality}%)") },
                                     onClick = {
                                         cameraViewModel.setPhotoQualityPreset(preset)
                                         showResolutionMenu = false
                                     }
                                 )
                             }
+                            HorizontalDivider()
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        "FORMATO DE ARCHIVO",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                        "Formato de archivo",
+                                        style = MaterialTheme.typography.labelMedium,
                                         color = ElectricViolet
                                     )
                                 },
@@ -637,7 +696,7 @@ fun CameraScreen(
                                     text = {
                                         Text(
                                             when {
-                                                !allowed -> "${fmt.label} (No soportado)"
+                                                !allowed -> "${fmt.label} (No disponible)"
                                                 selected -> "✓ ${fmt.label}"
                                                 else -> fmt.label
                                             }
@@ -654,41 +713,15 @@ fun CameraScreen(
                     }
                 }
 
-                // Quick Simple / Pro UI toggle pill
-                Text(
-                    text = if (appSettings.minimalistUi) "SIMPLE" else "PRO",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = JetBrainsMonoFamily,
-                        fontWeight = FontWeight.Bold
-                    ),
-                    color = if (appSettings.minimalistUi) EmeraldFocus else AmberPro,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(
-                            (if (appSettings.minimalistUi) EmeraldFocus else AmberPro).copy(alpha = 0.14f)
-                        )
-                        .border(
-                            0.7.dp,
-                            (if (appSettings.minimalistUi) EmeraldFocus else AmberPro).copy(alpha = 0.5f),
-                            RoundedCornerShape(8.dp)
-                        )
-                        .clickable {
-                            performHaptic(HapticFeedbackType.TextHandleMove)
-                            onToggleSimpleMode()
-                        }
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
-                        .testTag("simple_pro_mode_pill")
-                )
-
-                // Grid Overlay menu
+                // Overflow Menu (Grid + Simple/Pro Viewfinder Toggle)
                 Box {
                     IconButton(
                         onClick = { cameraViewModel.toggleGridMenu() },
                         modifier = Modifier.minimumInteractiveComponentSize().testTag("grid_menu_button")
                     ) {
                         Icon(
-                            Icons.Default.GridOn,
-                            contentDescription = "Rejilla",
+                            Icons.Default.MoreVert,
+                            contentDescription = "Más opciones del visor",
                             tint = if (uiState.gridOverlay == GridOverlayType.NONE) Color.White.copy(alpha = 0.85f) else SapphireBlue
                         )
                     }
@@ -697,14 +730,27 @@ fun CameraScreen(
                         onDismissRequest = { cameraViewModel.toggleGridMenu() }
                     ) {
                         GridOverlayType.entries.forEach { grid ->
+                            val active = uiState.gridOverlay == grid
                             DropdownMenuItem(
-                                text = { Text("Rejilla: ${grid.label}") },
+                                text = { Text("${if (active) "✓ " else ""}Rejilla: ${grid.label}") },
                                 onClick = {
                                     cameraViewModel.setGridOverlay(grid)
                                     cameraViewModel.toggleGridMenu()
                                 }
                             )
                         }
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = {
+                                Text(if (appSettings.minimalistUi) "✓ Vista minimalista" else "Vista minimalista")
+                            },
+                            onClick = {
+                                performHaptic(HapticFeedbackType.TextHandleMove)
+                                onToggleSimpleMode()
+                                cameraViewModel.toggleGridMenu()
+                            },
+                            modifier = Modifier.testTag("simple_pro_mode_pill")
+                        )
                     }
                 }
 
@@ -723,152 +769,38 @@ fun CameraScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
-
-            // Quick Interactive Pro Exposure Telemetry Strip (tap any badge to jump directly to that control)
-            if (!appSettings.minimalistUi && appSettings.advancedProPanels) {
-                val pro = uiState.proSettings
-                val isoText = if (pro.autoIso) "A(${uiState.telemetry.recommendedIso})" else "${pro.iso}"
-                val shutterText = if (pro.autoShutter) "AUTO" else ProCameraInteropHelper.formatShutterSpeed(pro.shutterTimeNs)
-                val evText = String.format(Locale.US, "%+.1f", pro.evIndex * uiState.capabilities.evStep)
-                val wbText = if (pro.whiteBalancePreset == WhiteBalancePreset.CUSTOM) "${pro.kelvinTemp}K" else pro.whiteBalancePreset.label.uppercase()
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    ProTelemetryPill(
-                        label = "ISO",
-                        value = isoText,
-                        accentColor = if (pro.autoIso) Color.White else AmberPro,
-                        onClick = {
-                            selectedProTab = ProParameterTab.EXPOSURE
-                            if (!uiState.showProDrawer && uiState.mode != CaptureMode.PRO) cameraViewModel.toggleProDrawer()
-                        }
-                    )
-                    ProTelemetryPill(
-                        label = "S",
-                        value = shutterText,
-                        accentColor = if (pro.autoShutter) Color.White else AmberPro,
-                        onClick = {
-                            selectedProTab = ProParameterTab.EXPOSURE
-                            if (!uiState.showProDrawer && uiState.mode != CaptureMode.PRO) cameraViewModel.toggleProDrawer()
-                        }
-                    )
-                    ProTelemetryPill(
-                        label = "EV",
-                        value = evText,
-                        accentColor = if (pro.evIndex == 0) Color.White else AmberPro,
-                        onClick = {
-                            selectedProTab = ProParameterTab.EXPOSURE
-                            if (!uiState.showProDrawer && uiState.mode != CaptureMode.PRO) cameraViewModel.toggleProDrawer()
-                        }
-                    )
-                    ProTelemetryPill(
-                        label = "WB",
-                        value = wbText,
-                        accentColor = if (pro.whiteBalancePreset == WhiteBalancePreset.AUTO) Color.White else AmberPro,
-                        onClick = {
-                            selectedProTab = ProParameterTab.COLOR
-                            if (!uiState.showProDrawer && uiState.mode != CaptureMode.PRO) cameraViewModel.toggleProDrawer()
-                        }
-                    )
-                    uiState.selectedLens?.let { lens ->
-                        ProTelemetryPill(
-                            label = "ÓPTICA",
-                            value = String.format(Locale.US, "%.0fmm f/%.1f", lens.focalLengthMm, lens.aperture),
-                            accentColor = SapphireBlue,
-                            onClick = {
-                                selectedProTab = ProParameterTab.OPTICS
-                                if (!uiState.showProDrawer && uiState.mode != CaptureMode.PRO) cameraViewModel.toggleProDrawer()
-                            }
-                        )
-                    }
-                    if (pro.focusMagnifyEnabled) {
-                        ProTelemetryPill(
-                            label = "LUPA",
-                            value = "2.0x MF",
-                            dotColor = ElectricViolet,
-                            accentColor = ElectricViolet
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(6.dp))
-            }
-
-            // Secondary Telemetry Strip: Storage + REC tally / Audio VU + Live Histogram
+            // Minimal Recording Tally & Optional Live Histogram only when needed
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Top
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(
-                        modifier = Modifier
-                            .background(PanelGlassStrong, RoundedCornerShape(10.dp))
-                            .border(0.75.dp, BezelHairline, RoundedCornerShape(10.dp))
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "MEM ${uiState.storageStatus.formattedFree}",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = JetBrainsMonoFamily,
-                                fontFeatureSettings = "tnum"
-                            ),
-                            color = Color.White.copy(alpha = 0.85f),
-                            fontSize = 9.sp
-                        )
-                        uiState.deviceProfile?.let { dev ->
-                            if (dev.batteryPercent >= 0) {
-                                Text(
-                                    text = " • BAT ${dev.batteryPercent}%",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = JetBrainsMonoFamily,
-                                        fontFeatureSettings = "tnum"
-                                    ),
-                                    color = if (dev.batteryPercent <= 15) CrimsonAlert else EmeraldFocus,
-                                    fontSize = 9.sp
-                                )
-                            }
-                            if (dev.isThermalThrottled) {
-                                Text(
-                                    text = " • TEMP ${dev.thermalSeverityLabel}",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                                    color = AmberPro,
-                                    fontSize = 9.sp
-                                )
-                            }
-                        }
-                    }
-
                     if (uiState.isRecordingVideo) {
                         val secs = uiState.recordingDurationMs / 1000L
                         val mm = secs / 60
                         val ss = secs % 60
-                        val badgePrefix = if (uiState.videoSettings.isTimeLapse) "T-LAPSE" else "REC"
+                        val badgePrefix = if (uiState.videoSettings.isTimeLapse) "Time-Lapse" else "REC"
                         Row(
                             modifier = Modifier
                                 .background(
                                     if (uiState.videoSettings.isTimeLapse) AmberPro else CinemaRecRed,
-                                    RoundedCornerShape(10.dp)
+                                    CircleShape
                                 )
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                                .padding(horizontal = 12.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(8.dp)
+                                    .size(7.dp)
                                     .background(if (uiState.videoSettings.isTimeLapse) Color.Black else Color.White, CircleShape)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = String.format(Locale.US, "%s %02d:%02d", badgePrefix, mm, ss),
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = JetBrainsMonoFamily,
+                                style = MaterialTheme.typography.labelMedium.copy(
                                     fontFeatureSettings = "tnum",
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.SemiBold
                                 ),
                                 color = if (uiState.videoSettings.isTimeLapse) Color.Black else Color.White
                             )
@@ -946,21 +878,37 @@ fun CameraScreen(
             }
         }
 
-        // Bottom Interactive Deck
+        // Bottom Interactive Deck with Swipe-Up / Swipe-Down Pro Drawer Gesture
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .background(
                     Brush.verticalGradient(
-                        colors = listOf(Color.Transparent, ObsidianBlack.copy(alpha = 0.92f), DeepInstrumentBlack)
+                        colors = listOf(Color.Transparent, ObsidianBlack.copy(alpha = 0.88f), DeepInstrumentBlack)
                     )
                 )
+                .pointerInput(uiState.showProDrawer) {
+                    var dragY = 0f
+                    detectVerticalDragGestures(
+                        onDragStart = { dragY = 0f },
+                        onVerticalDrag = { _, delta -> dragY += delta },
+                        onDragEnd = {
+                            if (dragY < -50f && !uiState.showProDrawer) {
+                                performHaptic(HapticFeedbackType.TextHandleMove)
+                                cameraViewModel.toggleProDrawer()
+                            } else if (dragY > 50f && uiState.showProDrawer) {
+                                performHaptic(HapticFeedbackType.TextHandleMove)
+                                cameraViewModel.toggleProDrawer()
+                            }
+                        }
+                    )
+                }
                 .padding(horizontal = 10.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             // Contextual Mode Panels
-            AnimatedVisibility(visible = uiState.showProDrawer || uiState.mode == CaptureMode.PRO) {
+            AnimatedVisibility(visible = uiState.showProDrawer) {
                 ProManualControlDeck(
                     pro = uiState.proSettings,
                     caps = uiState.capabilities,
@@ -973,6 +921,7 @@ fun CameraScreen(
                     selectedLens = uiState.selectedLens,
                     zoomRatio = uiState.zoomRatio,
                     onSelectLens = cameraViewModel::selectLens,
+                    onClose = { cameraViewModel.toggleProDrawer() },
                     modifier = Modifier.padding(bottom = 8.dp)
                 )
             }
@@ -1027,11 +976,41 @@ fun CameraScreen(
                 )
             }
 
-            // Authentic iOS Camera Circular Lens & Optical Zoom Selector Bar
+            // Discreet swipe-up Pro Handle when Pro drawer is closed
+            if (!uiState.showProDrawer && appSettings.advancedProPanels) {
+                Row(
+                    modifier = Modifier
+                        .padding(bottom = 6.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.42f))
+                        .clickable {
+                            performHaptic(HapticFeedbackType.TextHandleMove)
+                            cameraViewModel.toggleProDrawer()
+                        }
+                        .padding(horizontal = 12.dp, vertical = 3.dp)
+                        .testTag("pro_drawer_handle_pill"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.KeyboardArrowUp,
+                        contentDescription = "Abrir controles manuales",
+                        tint = Color.White.copy(alpha = 0.78f),
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "Pro",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = Color.White.copy(alpha = 0.78f),
+                        fontSize = 11.sp
+                    )
+                }
+            }
+
+            // Clean iOS Camera Circular Lens & Optical Zoom Selector
             Row(
                 modifier = Modifier
-                    .background(Color(0x99000000), CircleShape)
-                    .border(0.6.dp, BezelHairline, CircleShape)
+                    .background(Color(0x88000000), CircleShape)
                     .padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1043,9 +1022,9 @@ fun CameraScreen(
                         modifier = Modifier
                             .size(34.dp)
                             .clip(CircleShape)
-                            .background(if (selected) Color(0xCC1C1C1E) else Color(0x661C1C1E))
+                            .background(if (selected) Color(0xCC1C1C1E) else Color(0x551C1C1E))
                             .border(
-                                if (selected) 1.dp else 0.dp,
+                                if (selected) 0.9.dp else 0.dp,
                                 if (selected) AmberPro else Color.Transparent,
                                 CircleShape
                             )
@@ -1058,12 +1037,11 @@ fun CameraScreen(
                         Text(
                             text = lens.label,
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = JetBrainsMonoFamily,
                                 fontFeatureSettings = "tnum",
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                             ),
                             color = if (selected) AmberPro else Color.White.copy(alpha = 0.9f),
-                            fontSize = 10.sp
+                            fontSize = 11.sp
                         )
                     }
                 }
@@ -1073,9 +1051,9 @@ fun CameraScreen(
                         modifier = Modifier
                             .size(34.dp)
                             .clip(CircleShape)
-                            .background(if (z2Selected) Color(0xCC1C1C1E) else Color(0x661C1C1E))
+                            .background(if (z2Selected) Color(0xCC1C1C1E) else Color(0x551C1C1E))
                             .border(
-                                if (z2Selected) 1.dp else 0.dp,
+                                if (z2Selected) 0.9.dp else 0.dp,
                                 if (z2Selected) AmberPro else Color.Transparent,
                                 CircleShape
                             )
@@ -1088,11 +1066,10 @@ fun CameraScreen(
                         Text(
                             text = if (z2Selected) "2×" else "2",
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = JetBrainsMonoFamily,
                                 fontWeight = if (z2Selected) FontWeight.Bold else FontWeight.Medium
                             ),
                             color = if (z2Selected) AmberPro else Color.White.copy(alpha = 0.9f),
-                            fontSize = 10.sp
+                            fontSize = 11.sp
                         )
                     }
                 }
@@ -1102,9 +1079,9 @@ fun CameraScreen(
                         modifier = Modifier
                             .size(34.dp)
                             .clip(CircleShape)
-                            .background(if (z5Selected) Color(0xCC1C1C1E) else Color(0x661C1C1E))
+                            .background(if (z5Selected) Color(0xCC1C1C1E) else Color(0x551C1C1E))
                             .border(
-                                if (z5Selected) 1.dp else 0.dp,
+                                if (z5Selected) 0.9.dp else 0.dp,
                                 if (z5Selected) AmberPro else Color.Transparent,
                                 CircleShape
                             )
@@ -1117,35 +1094,31 @@ fun CameraScreen(
                         Text(
                             text = "${uiState.capabilities.maxZoomRatio.roundToInt().coerceAtMost(5)}×",
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = JetBrainsMonoFamily,
                                 fontWeight = if (z5Selected) FontWeight.Bold else FontWeight.Medium
                             ),
                             color = if (z5Selected) AmberPro else Color.White.copy(alpha = 0.9f),
-                            fontSize = 10.sp
+                            fontSize = 11.sp
                         )
                     }
                 }
-                val zoomTypeLabel = when (uiState.zoomType) {
-                    ZoomType.OPTICAL -> "OPT"
-                    ZoomType.DIGITAL -> "DIG"
-                    ZoomType.AI_SUPER_RES -> "SR"
+                if (abs(uiState.zoomRatio - 1f) > 0.12f) {
+                    Text(
+                        text = String.format(Locale.US, "%.1f×", uiState.zoomRatio),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFeatureSettings = "tnum",
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = AmberPro,
+                        fontSize = 11.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                performHaptic(HapticFeedbackType.TextHandleMove)
+                                cameraViewModel.setZoom(1f, aiSuperRes = false)
+                            }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
                 }
-                Text(
-                    text = String.format(Locale.US, "%.1f× %s", uiState.zoomRatio, zoomTypeLabel),
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = JetBrainsMonoFamily,
-                        fontFeatureSettings = "tnum"
-                    ),
-                    color = AmberPro.copy(alpha = 0.9f),
-                    fontSize = 10.sp,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable(enabled = abs(uiState.zoomRatio - 1f) > 0.08f) {
-                            performHaptic(HapticFeedbackType.TextHandleMove)
-                            cameraViewModel.setZoom(1f, aiSuperRes = false)
-                        }
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                )
             }
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -1192,24 +1165,22 @@ fun CameraScreen(
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .background(if (selected) AmberPro.copy(alpha = 0.14f) else Color.Transparent)
                             .clickable {
                                 performHaptic(HapticFeedbackType.TextHandleMove)
                                 cameraViewModel.selectMode(mode)
                             }
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                            .padding(horizontal = 11.dp, vertical = 5.dp)
                             .testTag(tag)
                     ) {
                         Text(
                             text = mode.shortLabel,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = JetBrainsMonoFamily,
-                                letterSpacing = 0.7.sp
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
                             ),
-                            color = if (selected) AmberPro else Color.White.copy(alpha = 0.68f),
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            fontSize = 11.sp
+                            color = if (selected) AmberPro else Color.White.copy(alpha = 0.72f),
+                            fontSize = 12.sp
                         )
                         Spacer(modifier = Modifier.height(3.dp))
                         Box(
@@ -1223,22 +1194,18 @@ fun CameraScreen(
                 item(key = "more_scenes_pill") {
                     val drawerOpen = uiState.showSceneDrawer
                     Text(
-                        text = if (drawerOpen) "ESCENAS ▴" else "MÁS ESCENAS ▾",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = JetBrainsMonoFamily,
-                            fontWeight = FontWeight.SemiBold
-                        ),
+                        text = if (drawerOpen) "Menos" else "Más",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = if (drawerOpen) SapphireBlue else Color.White.copy(alpha = 0.85f),
-                        fontSize = 10.sp,
+                        fontSize = 12.sp,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (drawerOpen) SapphireBlue.copy(alpha = 0.2f) else AnodizedButtonBg.copy(alpha = 0.7f))
-                            .border(0.75.dp, if (drawerOpen) SapphireBlue else BezelHairline, RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (drawerOpen) SapphireBlue.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.12f))
                             .clickable {
                                 performHaptic(HapticFeedbackType.TextHandleMove)
                                 cameraViewModel.toggleSceneDrawer()
                             }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
                             .testTag("camera_scenes_drawer_button")
                     )
                 }
@@ -1508,16 +1475,14 @@ private fun QuickFilterStrip(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(PanelGlassStrong, RoundedCornerShape(16.dp))
-            .border(0.8.dp, BezelHairline, RoundedCornerShape(16.dp))
-            .padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+            .luminaGlassSurface(shape = RoundedCornerShape(20.dp), strong = true)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text(
-            text = "LUT Y PERFILES DE COLOR EN VIVO",
-            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-            color = Color.White.copy(alpha = 0.72f),
-            fontSize = 9.sp
+            text = "Filtros en vivo",
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = Color.White.copy(alpha = 0.85f)
         )
         Row(
             modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -1587,16 +1552,14 @@ private fun SceneAndCreativeModesDrawer(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(PanelGlassStrong, RoundedCornerShape(16.dp))
-            .border(0.8.dp, BezelHairline, RoundedCornerShape(16.dp))
-            .padding(12.dp),
+            .luminaGlassSurface(shape = RoundedCornerShape(20.dp), strong = true)
+            .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text(
-            text = "ESCENAS INTELIGENTES",
-            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-            color = SapphireBlue,
-            fontSize = 9.sp
+            text = "Escenas inteligentes",
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = SapphireBlue
         )
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -1614,10 +1577,9 @@ private fun SceneAndCreativeModesDrawer(
             }
         }
         Text(
-            text = "COMPUTACIONAL Y LARGA EXPOSICIÓN",
-            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-            color = ElectricViolet,
-            fontSize = 9.sp
+            text = "Computacional y larga exposición",
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = ElectricViolet
         )
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),

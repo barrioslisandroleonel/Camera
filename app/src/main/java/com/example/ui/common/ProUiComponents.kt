@@ -81,22 +81,22 @@ fun ProHardwarePill(
     badgeText: String? = null
 ) {
     val haptic = LocalHapticFeedback.current
-    val baseBg = if (onDarkCanvas) AnodizedButtonBg.copy(alpha = 0.85f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
-    val baseBorder = if (onDarkCanvas) BezelHairline else MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
-    val baseText = if (onDarkCanvas) Color.White.copy(alpha = 0.86f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f)
+    val baseBg = if (onDarkCanvas) Color(0xCC161922) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+    val baseBorder = if (onDarkCanvas) Color.White.copy(alpha = 0.14f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)
+    val baseText = if (onDarkCanvas) Color.White.copy(alpha = 0.88f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f)
 
     val containerColor by animateColorAsState(
         targetValue = when {
             !enabled -> baseBg.copy(alpha = 0.35f)
-            selected -> accentColor.copy(alpha = 0.22f)
+            selected -> accentColor.copy(alpha = if (onDarkCanvas) 0.24f else 0.16f)
             else -> baseBg
         },
         label = "pillBg"
     )
     val borderColor by animateColorAsState(
         targetValue = when {
-            !enabled -> baseBorder.copy(alpha = 0.25f)
-            selected -> accentColor.copy(alpha = 0.92f)
+            !enabled -> baseBorder.copy(alpha = 0.2f)
+            selected -> accentColor.copy(alpha = 0.72f)
             else -> baseBorder
         },
         label = "pillBorder"
@@ -115,23 +115,16 @@ fun ProHardwarePill(
             }
         },
         enabled = enabled,
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(16.dp),
         color = containerColor,
-        border = BorderStroke(if (selected) 1.2.dp else 0.75.dp, borderColor),
-        modifier = modifier.heightIn(min = 38.dp)
+        border = BorderStroke(if (selected) 0.9.dp else 0.55.dp, borderColor),
+        modifier = modifier.heightIn(min = 36.dp)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            if (selected) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .background(accentColor, CircleShape)
-                )
-            }
             if (icon != null) {
                 Icon(
                     imageVector = icon,
@@ -146,7 +139,7 @@ fun ProHardwarePill(
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
                 ),
                 color = contentColor,
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -154,17 +147,16 @@ fun ProHardwarePill(
                 Text(
                     text = badgeText,
                     style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = JetBrainsMonoFamily,
                         fontFeatureSettings = "tnum"
                     ),
                     color = if (selected) accentColor else contentColor.copy(alpha = 0.65f),
-                    fontSize = 9.sp,
+                    fontSize = 10.sp,
                     modifier = Modifier
                         .background(
-                            if (onDarkCanvas) Color.Black.copy(alpha = 0.24f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
-                            RoundedCornerShape(4.dp)
+                            if (onDarkCanvas) Color.Black.copy(alpha = 0.22f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f),
+                            RoundedCornerShape(8.dp)
                         )
-                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                        .padding(horizontal = 5.dp, vertical = 1.dp)
                 )
             }
         }
@@ -442,7 +434,7 @@ fun ProInstrumentCard(
         modifier = modifier
             .fillMaxWidth()
             .luminaGlassSurface(shape = shape, strong = false)
-            .padding(14.dp),
+            .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         if (title != null || kicker != null) {
@@ -456,12 +448,6 @@ fun ProInstrumentCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .width(3.dp)
-                            .height(20.dp)
-                            .background(accentColor, RoundedCornerShape(2.dp))
-                    )
                     if (icon != null) {
                         Icon(
                             imageVector = icon,
@@ -470,23 +456,20 @@ fun ProInstrumentCard(
                             modifier = Modifier.size(18.dp)
                         )
                     }
-                    Column {
-                        if (kicker != null) {
-                            Text(
-                                text = kicker.uppercase(),
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = JetBrainsMonoFamily,
-                                    letterSpacing = 0.9.sp
-                                ),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 9.sp
-                            )
-                        }
+                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                         if (title != null) {
                             Text(
                                 text = title,
-                                style = MaterialTheme.typography.titleMedium,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        if (kicker != null) {
+                            Text(
+                                text = kicker,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 11.sp
                             )
                         }
                     }
@@ -495,15 +478,14 @@ fun ProInstrumentCard(
                     Text(
                         text = rightBadge,
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = JetBrainsMonoFamily,
-                            fontFeatureSettings = "tnum"
+                            fontFeatureSettings = "tnum",
+                            fontWeight = FontWeight.Medium
                         ),
                         color = accentColor,
-                        fontSize = 10.sp,
+                        fontSize = 11.sp,
                         modifier = Modifier
-                            .background(accentColor.copy(alpha = 0.14f), RoundedCornerShape(6.dp))
-                            .border(0.7.dp, accentColor.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
-                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                            .background(accentColor.copy(alpha = 0.12f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                 }
             }
@@ -717,8 +699,8 @@ fun IosSegmentedControl(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f))
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp)
     ) {
@@ -728,15 +710,15 @@ fun IosSegmentedControl(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = 32.dp)
-                    .clip(RoundedCornerShape(8.dp))
+                    .heightIn(min = 34.dp)
+                    .clip(RoundedCornerShape(9.dp))
                     .background(
                         if (selected) MaterialTheme.colorScheme.surface else Color.Transparent
                     )
                     .border(
-                        width = if (selected) 0.6.dp else 0.dp,
-                        color = if (selected) MaterialTheme.colorScheme.outline.copy(alpha = 0.5f) else Color.Transparent,
-                        shape = RoundedCornerShape(8.dp)
+                        width = if (selected) 0.5.dp else 0.dp,
+                        color = if (selected) MaterialTheme.colorScheme.outline.copy(alpha = 0.28f) else Color.Transparent,
+                        shape = RoundedCornerShape(9.dp)
                     )
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -752,7 +734,7 @@ fun IosSegmentedControl(
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
                     ),
                     color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

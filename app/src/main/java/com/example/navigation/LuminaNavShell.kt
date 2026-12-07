@@ -128,15 +128,15 @@ fun LuminaNavShell(
                 Column(
                     modifier = Modifier.background(
                         if (glass.enabled) {
-                            Brush.verticalGradient(listOf(glass.surfaceTop.copy(alpha = 0.90f), glass.surfaceBottom.copy(alpha = 0.96f)))
+                            Brush.verticalGradient(listOf(glass.surfaceTop.copy(alpha = 0.92f), glass.surfaceBottom.copy(alpha = 0.97f)))
                         } else {
                             Brush.verticalGradient(listOf(glass.surfaceSolid, glass.surfaceSolid))
                         }
                     )
                 ) {
                     HorizontalDivider(
-                        thickness = 0.65.dp,
-                        color = glass.hairlineBorder
+                        thickness = 0.5.dp,
+                        color = glass.hairlineBorder.copy(alpha = 0.65f)
                     )
                     NavigationBar(
                         containerColor = Color.Transparent,

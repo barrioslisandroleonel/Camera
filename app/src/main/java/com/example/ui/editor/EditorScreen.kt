@@ -192,12 +192,12 @@ fun EditorScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        // Darkroom Top Instrument Bar
+        // Clean Darkroom Top Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surface)
-                .border(0.75.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                .border(0.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
                 .windowInsetsPadding(WindowInsets.statusBars)
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -444,67 +444,47 @@ fun EditorScreen(
                     }
                 }
 
-                // Top-left & Top-right Darkroom Telemetry Pills
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .fillMaxWidth()
-                        .padding(10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    ProTelemetryPill(
-                        label = if (uiState.showBeforeOriginal) "VISTA" else "MOTOR 16-BIT",
-                        value = if (uiState.showBeforeOriginal) "ORIGINAL" else "EDITADO",
-                        dotColor = if (uiState.showBeforeOriginal) AmberPro else EmeraldFocus,
-                        accentColor = if (uiState.showBeforeOriginal) AmberPro else SapphireBlue
+                // Subtle Before/After indicator only while comparing original
+                if (uiState.showBeforeOriginal) {
+                    Text(
+                        text = "Original",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color.White,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(12.dp)
+                            .background(Color.Black.copy(alpha = 0.56f), CircleShape)
+                            .padding(horizontal = 12.dp, vertical = 5.dp)
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (uiState.undoStack.isNotEmpty()) {
-                            ProTelemetryPill(
-                                label = "HIST",
-                                value = "${uiState.undoStack.size}",
-                                accentColor = Color.White
-                            )
-                        }
-                        ProTelemetryPill(
-                            label = "RES",
-                            value = "${displayedBmp.width}×${displayedBmp.height}",
-                            accentColor = Color.White.copy(alpha = 0.9f)
-                        )
-                    }
                 }
             } else {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
                         .padding(24.dp)
-                        .background(PanelGlassStrong, RoundedCornerShape(20.dp))
-                        .border(0.85.dp, BezelHairline, RoundedCornerShape(20.dp))
+                        .background(PanelGlassStrong, RoundedCornerShape(22.dp))
+                        .border(0.55.dp, BezelHairline, RoundedCornerShape(22.dp))
                         .padding(24.dp)
                 ) {
                     Box(
                         modifier = Modifier
                             .size(64.dp)
-                            .background(ElectricViolet.copy(alpha = 0.16f), CircleShape)
-                            .border(1.dp, ElectricViolet.copy(alpha = 0.5f), CircleShape),
+                            .background(ElectricViolet.copy(alpha = 0.16f), CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(Icons.Default.FilterVintage, contentDescription = null, tint = ElectricViolet, modifier = Modifier.size(32.dp))
                     }
                     Spacer(modifier = Modifier.height(14.dp))
-                    Text("LABORATORIO NO DESTRUCTIVO", style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily, letterSpacing = 1.sp), color = SapphireBlue)
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text("Editor Fotográfico Pro", style = MaterialTheme.typography.titleMedium, color = Color.White)
+                    Text("Editor fotográfico", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), color = Color.White)
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        "Curvas RGB por canal, mezclador HSL de 8 bandas, LUTs .cube, máscaras radiales y retoque puntual.",
+                        "Curvas RGB, mezclador HSL, LUTs, máscaras locales y retoque puntual sin alterar tu archivo original.",
                         style = MaterialTheme.typography.bodySmall,
                         color = Color.White.copy(alpha = 0.72f)
                     )
                     Spacer(modifier = Modifier.height(18.dp))
                     ProStudioButton(
-                        text = "Cargar Fotografía",
+                        text = "Cargar fotografía",
                         icon = Icons.Default.AddPhotoAlternate,
                         isPrimary = true,
                         onClick = { singlePhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
@@ -547,7 +527,7 @@ fun EditorScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surface)
-                .border(0.75.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                .border(0.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 10.dp, vertical = 7.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -620,14 +600,14 @@ fun EditorScreen(
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(RoundedCornerShape(14.dp))
                                     .background(
-                                        if (selected) ElectricViolet.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surface
+                                        if (selected) ElectricViolet.copy(alpha = 0.20f) else MaterialTheme.colorScheme.surface
                                     )
                                     .border(
-                                        if (selected) 1.2.dp else 0.75.dp,
-                                        if (selected) ElectricViolet else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
-                                        RoundedCornerShape(10.dp)
+                                        if (selected) 0.9.dp else 0.55.dp,
+                                        if (selected) ElectricViolet.copy(alpha = 0.8f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.3f),
+                                        RoundedCornerShape(14.dp)
                                     )
                                     .clickable {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1067,15 +1047,13 @@ fun EditorScreen(
 
 @Composable
 private fun EditorSliderKicker(title: String) {
+    val cleanTitle = title.lowercase().replaceFirstChar { it.uppercase() }
     Text(
-        text = title,
-        style = MaterialTheme.typography.labelSmall.copy(
-            fontFamily = JetBrainsMonoFamily,
-            letterSpacing = 0.9.sp
-        ),
+        text = cleanTitle,
+        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
         color = MaterialTheme.colorScheme.primary,
-        fontSize = 10.sp,
-        modifier = Modifier.padding(top = 4.dp)
+        fontSize = 12.sp,
+        modifier = Modifier.padding(top = 6.dp)
     )
 }
 

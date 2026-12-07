@@ -278,11 +278,35 @@ class LuminaAiRepository {
             ?: throw IllegalStateException("Gemini no devolvió una imagen procesada para esta instrucción.")
     }
 
+    suspend fun verifyRemoteGeminiConnectivity(): Result<String> {
+        return try {
+            val responseText = withTimeout(12_000L) {
+                val res = fallbackChatModel.generateContent("Responde únicamente: OK")
+                res.text.orEmpty().trim()
+            }
+            if (responseText.isNotBlank()) {
+                Result.success("Conexión Gemini y validación de App Check en servidor verificadas.")
+            } else {
+                Result.failure(IllegalStateException("El servidor Gemini respondió vacío."))
+            }
+        } catch (e: CancellationException) {
+            if (e is TimeoutCancellationException) {
+                Result.failure(e)
+            } else {
+                throw e
+            }
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
     companion object {
         data class AiFailureReport(
             val userMessage: String,
             val isAppCheckError: Boolean,
-            val requiresInternet: Boolean
+            val requiresInternet: Boolean,
+            val httpCode: Int? = null,
+            val isRetryable: Boolean = false
         )
 
         fun classifyAiFailure(error: Throwable): AiFailureReport {
@@ -291,26 +315,53 @@ class LuminaAiRepository {
                 error.cause?.message?.let { append(" | ").append(it) }
             }
             val lower = raw.lowercase()
+            val codeMatch = Regex("\\b(400|401|403|429|500|502|503|504)\\b").find(lower)
+            val parsedCode = codeMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
+
             val isAppCheck = "app check" in lower ||
                 "token is invalid" in lower ||
                 "attestation" in lower ||
-                Regex("\\b403\\b").containsMatchIn(lower)
+                parsedCode == 403
+
+            val isQuota = error is QuotaExceededException ||
+                parsedCode == 429 ||
+                listOf("quota", "rate limit", "resource exhausted").any { it in lower }
+
+            val isTimeout = error is TimeoutCancellationException ||
+                error is RequestTimeoutException ||
+                error is java.net.SocketTimeoutException ||
+                "timed out" in lower ||
+                "timeout" in lower
 
             val isNetwork = error is java.net.UnknownHostException ||
                 error is java.net.ConnectException ||
-                error is java.net.SocketTimeoutException ||
                 "unable to resolve host" in lower ||
                 "network" in lower ||
                 "offline" in lower ||
                 "failed to connect" in lower
 
+            val isBadRequest = parsedCode == 400
+            val isUnauthorized = parsedCode == 401
+            val isServerError = parsedCode in listOf(500, 502, 503, 504) ||
+                listOf("overloaded", "unavailable", "high demand").any { it in lower }
+
             val msg = when {
                 isAppCheck ->
                     "Token de Firebase App Check no válido o no autorizado (HTTP 403). " +
-                        "En APK Debug instalado fuera del entorno autorizado, Firebase exige registrar el token Debug o usar una compilación Release con reCAPTCHA Enterprise. " +
-                        "Las herramientas locales de Lumina AI Studio funcionan 100% sin conexión."
+                        "En APK Debug sin registrar el token en Firebase Console o en Release sin reCAPTCHA Enterprise válido, el servidor rechaza la petición. " +
+                        "Todas las herramientas locales siguen operativas."
+                isUnauthorized ->
+                    "Autenticación o configuración Firebase rechazada (HTTP 401). Verifica el proyecto Firebase vinculado."
+                isBadRequest ->
+                    "Petición rechazada por parámetros incompatibles (HTTP 400). Reduce el tamaño o ajusta la instrucción."
+                isQuota ->
+                    "Cuota o límite de peticiones de Gemini alcanzado (HTTP 429). Espera unos segundos o usa las herramientas locales."
+                isServerError ->
+                    "Servicio remoto de Gemini temporalmente no disponible (${parsedCode ?: "5xx"}). Reintenta en unos instantes o usa procesamiento local."
+                isTimeout ->
+                    "Tiempo de espera agotado al conectar con Gemini. Verifica tu conexión o usa el motor local."
                 isNetwork ->
-                    "No se pudo conectar con Gemini (sin red o tiempo excedido). Las funciones de procesamiento local siguen completamente disponibles."
+                    "Sin conexión con los servidores de Gemini. Las funciones locales siguen 100% disponibles."
                 else -> error.localizedMessage?.takeIf { it.isNotBlank() }
                     ?: "Error al ejecutar la operación en Gemini."
             }
@@ -318,7 +369,13 @@ class LuminaAiRepository {
             return AiFailureReport(
                 userMessage = msg,
                 isAppCheckError = isAppCheck,
-                requiresInternet = isNetwork
+                requiresInternet = isNetwork || isTimeout,
+                httpCode = parsedCode ?: when {
+                    isAppCheck -> 403
+                    isQuota -> 429
+                    else -> null
+                },
+                isRetryable = isQuota || isServerError || isTimeout || isNetwork
             )
         }
     }

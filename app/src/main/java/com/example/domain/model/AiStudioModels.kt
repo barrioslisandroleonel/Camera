@@ -79,6 +79,7 @@ sealed interface AiOperationState {
         val message: String,
         val requiresInternet: Boolean = false,
         val appCheckFailed: Boolean = false,
-        val localFallbackAvailable: Boolean = false
+        val localFallbackAvailable: Boolean = false,
+        val isRetryable: Boolean = true
     ) : AiOperationState
 }

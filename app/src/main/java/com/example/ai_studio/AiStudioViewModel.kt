@@ -152,10 +152,22 @@ class AiStudioViewModel(
         }
     }
 
+    fun isOperationBusy(): Boolean {
+        val op = _uiState.value.operationState
+        return op is AiOperationState.Loading || op is AiOperationState.Streaming
+    }
+
     fun cancelActiveOperation() {
         activeAiJob?.cancel()
         activeAiJob = null
-        _uiState.update { it.copy(operationState = AiOperationState.Idle) }
+        pendingRemoteBlock = null
+        _uiState.update {
+            it.copy(
+                operationState = AiOperationState.Idle,
+                showRemoteConsentDialog = false,
+                pendingRemoteActionLabel = null
+            )
+        }
     }
 
     fun clearResult() {
@@ -219,7 +231,8 @@ class AiStudioViewModel(
                     message = report.userMessage,
                     requiresInternet = report.requiresInternet,
                     appCheckFailed = report.isAppCheckError,
-                    localFallbackAvailable = tool.supportsLocalFallback
+                    localFallbackAvailable = tool.supportsLocalFallback,
+                    isRetryable = report.isRetryable
                 )
             )
         }
@@ -258,6 +271,7 @@ class AiStudioViewModel(
         actionLabel: String,
         action: () -> Unit
     ) {
+        if (isOperationBusy() || _uiState.value.showRemoteConsentDialog) return
         if (!MemoryOptimizer.isNetworkAvailable(appContext)) {
             _uiState.update {
                 it.copy(
@@ -292,10 +306,10 @@ class AiStudioViewModel(
 
     // A. MEJORAR CON IA (Local instant auto-enhance + Gemini analysis)
     fun runAutoEnhanceLocal() {
+        if (isOperationBusy()) return
         val src = _uiState.value.sourceBitmap ?: return
         val preset = _uiState.value.enhancementPreset
         val intensity = _uiState.value.enhanceIntensity
-        activeAiJob?.cancel()
         activeAiJob = viewModelScope.launch {
             _uiState.update { it.copy(operationState = AiOperationState.Loading("Analizando escena localmente...", 0.4f)) }
             try {
@@ -319,7 +333,7 @@ class AiStudioViewModel(
             } catch (e: CancellationException) {
                 _uiState.update { it.copy(operationState = AiOperationState.Idle) }
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 Log.e(TAG, "Error in local auto enhance", e)
                 _uiState.update { it.copy(operationState = AiOperationState.Error(e.localizedMessage ?: "Error en mejora local")) }
             }
@@ -327,9 +341,9 @@ class AiStudioViewModel(
     }
 
     fun runAutoEnhanceWithAi(settings: LuminaAppSettings) {
+        if (isOperationBusy()) return
         val src = _uiState.value.sourceBitmap ?: return
         checkNetworkAndGate(settings, "Analizar y mejorar fotografía con Gemini") {
-            activeAiJob?.cancel()
             activeAiJob = viewModelScope.launch {
                 _uiState.update { it.copy(operationState = AiOperationState.Loading("Analizando escena con Gemini...", 0.3f)) }
                 try {
@@ -376,12 +390,12 @@ class AiStudioViewModel(
 
     // B. AI DEBLUR PRO (local + optional Gemini reconstruction)
     fun runDeblurPro(useRemoteGemini: Boolean, settings: LuminaAppSettings) {
+        if (isOperationBusy()) return
         val src = _uiState.value.sourceBitmap ?: return
         val state = _uiState.value
         val blurMetrics = LocalAiImageEngines.analyzeLocalBlur(src)
 
         if (!useRemoteGemini) {
-            activeAiJob?.cancel()
             activeAiJob = viewModelScope.launch {
                 _uiState.update { it.copy(operationState = AiOperationState.Loading("Ejecutando Deblur Pro local...", 0.4f)) }
                 try {
@@ -461,10 +475,10 @@ class AiStudioViewModel(
 
     // C. SUPER RESOLUTION (2x / 4x local + Gemini detail option)
     fun runSuperResolution(useRemoteGemini: Boolean, settings: LuminaAppSettings) {
+        if (isOperationBusy()) return
         val src = _uiState.value.sourceBitmap ?: return
         val scale = _uiState.value.superResScale
         if (!useRemoteGemini) {
-            activeAiJob?.cancel()
             activeAiJob = viewModelScope.launch {
                 _uiState.update { it.copy(operationState = AiOperationState.Loading("Escalando ${scale}x en dispositivo...", 0.5f)) }
                 try {
@@ -544,8 +558,8 @@ class AiStudioViewModel(
 
     // D. AI DENOISE
     fun runAiDenoise() {
+        if (isOperationBusy()) return
         val src = _uiState.value.sourceBitmap ?: return
-        activeAiJob?.cancel()
         activeAiJob = viewModelScope.launch {
             _uiState.update { it.copy(operationState = AiOperationState.Loading("Limpiando ruido cromático y luminancia...", 0.5f)) }
             try {
@@ -578,9 +592,9 @@ class AiStudioViewModel(
 
     // E. AI PORTRAIT ENHANCEMENT
     fun runPortraitEnhancement(useRemoteGemini: Boolean, settings: LuminaAppSettings) {
+        if (isOperationBusy()) return
         val src = _uiState.value.sourceBitmap ?: return
         if (!useRemoteGemini) {
-            activeAiJob?.cancel()
             activeAiJob = viewModelScope.launch {
                 _uiState.update { it.copy(operationState = AiOperationState.Loading("Optimizando iluminación facial...", 0.5f)) }
                 try {
@@ -656,6 +670,7 @@ class AiStudioViewModel(
 
     // F. AI OBJECT REMOVER
     fun runObjectRemover(useRemoteGemini: Boolean, settings: LuminaAppSettings) {
+        if (isOperationBusy()) return
         val src = _uiState.value.sourceBitmap ?: return
         val points = _uiState.value.maskBrushPoints
         if (points.isEmpty()) {
@@ -663,7 +678,6 @@ class AiStudioViewModel(
             return
         }
         if (!useRemoteGemini) {
-            activeAiJob?.cancel()
             activeAiJob = viewModelScope.launch {
                 _uiState.update { it.copy(operationState = AiOperationState.Loading("Eliminando selección localmente...", 0.5f)) }
                 try {
@@ -751,9 +765,9 @@ class AiStudioViewModel(
 
     // G. AI BACKGROUND STUDIO
     fun runBackgroundStudio(mode: String, settings: LuminaAppSettings) {
+        if (isOperationBusy()) return
         val src = _uiState.value.sourceBitmap ?: return
         if (mode == "BLUR" || mode == "TRANSPARENT" || mode == "STUDIO_LOCAL") {
-            activeAiJob?.cancel()
             activeAiJob = viewModelScope.launch {
                 _uiState.update { it.copy(operationState = AiOperationState.Loading("Segmentando sujeto...", 0.5f)) }
                 try {
@@ -837,10 +851,10 @@ class AiStudioViewModel(
 
     // H. AI PHOTO RESTORE
     fun runPhotoRestore(useRemoteGemini: Boolean, settings: LuminaAppSettings) {
+        if (isOperationBusy()) return
         val src = _uiState.value.sourceBitmap ?: return
         val colorize = _uiState.value.restoreColorizeBw
         if (!useRemoteGemini) {
-            activeAiJob?.cancel()
             activeAiJob = viewModelScope.launch {
                 _uiState.update { it.copy(operationState = AiOperationState.Loading("Restaurando contraste y deterioro...", 0.5f)) }
                 try {
@@ -915,10 +929,10 @@ class AiStudioViewModel(
 
     // I. AI COLORIZATION (Local luminance-guided + Gemini authentic colorization)
     fun runColorization(useRemoteGemini: Boolean, settings: LuminaAppSettings) {
+        if (isOperationBusy()) return
         val src = _uiState.value.sourceBitmap ?: return
         val state = _uiState.value
         if (!useRemoteGemini) {
-            activeAiJob?.cancel()
             activeAiJob = viewModelScope.launch {
                 _uiState.update { it.copy(operationState = AiOperationState.Loading("Reconstruyendo cromaticidad localmente...", 0.5f)) }
                 try {
@@ -992,10 +1006,10 @@ class AiStudioViewModel(
 
     // J. AI LIGHT CORRECTION (Backlit shadow recovery + directional fill)
     fun runLightCorrection(useRemoteGemini: Boolean, settings: LuminaAppSettings) {
+        if (isOperationBusy()) return
         val src = _uiState.value.sourceBitmap ?: return
         val state = _uiState.value
         if (!useRemoteGemini) {
-            activeAiJob?.cancel()
             activeAiJob = viewModelScope.launch {
                 _uiState.update { it.copy(operationState = AiOperationState.Loading("Equilibrando luz y rango dinámico...", 0.5f)) }
                 try {
@@ -1069,10 +1083,10 @@ class AiStudioViewModel(
 
     // K. AI DETAIL RECOVERY (Multi-scale microtexture restoration)
     fun runDetailRecovery(useRemoteGemini: Boolean, settings: LuminaAppSettings) {
+        if (isOperationBusy()) return
         val src = _uiState.value.sourceBitmap ?: return
         val strength = _uiState.value.detailRecoveryStrength
         if (!useRemoteGemini) {
-            activeAiJob?.cancel()
             activeAiJob = viewModelScope.launch {
                 _uiState.update { it.copy(operationState = AiOperationState.Loading("Recuperando microtexturas sin halos...", 0.5f)) }
                 try {
@@ -1146,12 +1160,12 @@ class AiStudioViewModel(
 
     // L. AI GENERATIVE EDITING (sequential prompts supported!)
     fun runGenerativeEdit(settings: LuminaAppSettings) {
+        if (isOperationBusy()) return
         val prompt = _uiState.value.generativePrompt.trim()
         val base = _uiState.value.resultBitmap ?: _uiState.value.sourceBitmap ?: return
         if (prompt.isBlank()) return
 
         checkNetworkAndGate(settings, "Aplicar edición generativa: \"$prompt\"") {
-            activeAiJob?.cancel()
             activeAiJob = viewModelScope.launch {
                 _uiState.update { it.copy(operationState = AiOperationState.Loading("Ejecutando instrucción en Gemini...", 0.4f)) }
                 try {
@@ -1192,12 +1206,12 @@ class AiStudioViewModel(
 
     // J. AI PHOTO ASSISTANT (Streaming chat + actionable fix)
     fun sendAssistantMessage(questionOverride: String? = null, settings: LuminaAppSettings) {
+        if (isOperationBusy()) return
         val src = _uiState.value.sourceBitmap ?: return
         val q = (questionOverride ?: _uiState.value.chatInput).trim()
         if (q.isBlank()) return
 
         checkNetworkAndGate(settings, "Consultar al asistente fotográfico Gemini") {
-            activeAiJob?.cancel()
             val userMsg = AiChatMessage(UUID.randomUUID().toString(), isUser = true, text = q)
             _uiState.update {
                 it.copy(

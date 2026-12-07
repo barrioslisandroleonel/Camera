@@ -53,7 +53,15 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
+enum class CameraPreviewState {
+    LOADING,
+    READY,
+    ERROR
+}
+
 data class CameraUiState(
+    val previewState: CameraPreviewState = CameraPreviewState.LOADING,
+    val previewErrorMessage: String? = null,
     val availableLenses: List<CameraLensInfo> = emptyList(),
     val selectedLens: CameraLensInfo? = null,
     val useFrontCamera: Boolean = false,
@@ -224,6 +232,7 @@ class CameraViewModel(
         hasBoundOnce = true
         val state = _uiState.value
         bindJob?.cancel()
+        _uiState.update { it.copy(previewState = CameraPreviewState.LOADING, previewErrorMessage = null) }
         bindJob = viewModelScope.launch {
             try {
                 val caps = controller.bindCamera(
@@ -261,6 +270,8 @@ class CameraViewModel(
                     } else it.videoSettings.fps
                     val clampedSlowMo = it.videoSettings.isSlowMotion && caps.supportedHighSpeedFps.contains(120)
                     it.copy(
+                        previewState = CameraPreviewState.READY,
+                        previewErrorMessage = null,
                         capabilities = caps,
                         selectedResolution = chosenRes,
                         videoSettings = it.videoSettings.copy(
@@ -275,10 +286,28 @@ class CameraViewModel(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
+                val msg = e.localizedMessage ?: "No se pudo inicializar el visor de cámara."
                 _uiState.update {
-                    it.copy(errorBanner = e.localizedMessage ?: "No se pudo inicializar la cámara.")
+                    it.copy(
+                        previewState = CameraPreviewState.ERROR,
+                        previewErrorMessage = msg,
+                        errorBanner = msg
+                    )
                 }
             }
+        }
+    }
+
+    fun retryBindCamera() {
+        _uiState.update { it.copy(previewState = CameraPreviewState.LOADING, previewErrorMessage = null, errorBanner = null) }
+        rebindCallback?.invoke()
+    }
+
+    fun onViewfinderDisposed() {
+        bindJob?.cancel()
+        bindJob = null
+        viewModelScope.launch {
+            controller.unbindAllSafely()
         }
     }
 

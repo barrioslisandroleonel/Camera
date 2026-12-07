@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.luminacamera.q7mxvp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 2
-    versionName = "1.1-phase11"
+    versionCode = 3
+    versionName = "2.0-ios-redesign"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

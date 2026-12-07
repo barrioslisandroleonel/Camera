@@ -138,6 +138,7 @@ fun GalleryScreen(
     var showBatchAlbumMenu by remember { mutableStateOf(false) }
     var showDetailAlbumMenu by remember { mutableStateOf(false) }
     var showEmptyTrashConfirm by remember { mutableStateOf(false) }
+    var showBatchTrashConfirm by remember { mutableStateOf(false) }
     var zoomedPreviewUri by remember { mutableStateOf<Uri?>(null) }
 
     val multiImportPicker = rememberLauncherForActivityResult(
@@ -151,25 +152,28 @@ fun GalleryScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        // Pro Media Vault Header
+        // Clean iOS Photos Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surface)
-                .border(0.75.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                .border(0.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
                 .windowInsetsPadding(WindowInsets.statusBars)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column {
                 Text(
-                    "BÓVEDA MULTIMEDIA",
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily, letterSpacing = 1.sp),
-                    color = SapphireBlue,
-                    fontSize = 9.sp
+                    "Galería",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
                 )
-                Text("Galería Inteligente Pro", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = if (media.size == 1) "1 elemento" else "${media.size} elementos",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
             Row {
                 IconButton(
@@ -190,8 +194,9 @@ fun GalleryScreen(
                     }
                     DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
                         GallerySortOrder.entries.forEach { order ->
+                            val selected = filterState.sortOrder == order
                             DropdownMenuItem(
-                                text = { Text(order.label) },
+                                text = { Text("${if (selected) "✓ " else ""}${order.label}") },
                                 onClick = {
                                     viewModel.setSortOrder(order)
                                     showSortMenu = false
@@ -203,28 +208,12 @@ fun GalleryScreen(
             }
         }
 
-        // Collection Telemetry Bar
-        val rawCount = media.count { it.isRaw }
-        val aiCount = media.count { it.isAiEnhanced }
-        val videoCount = media.count { it.isVideo }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            ProTelemetryPill(label = "ELEMENTOS", value = "${media.size}", accentColor = Color.White)
-            if (rawCount > 0) ProTelemetryPill(label = "RAW", value = "$rawCount", accentColor = AmberPro)
-            if (aiCount > 0) ProTelemetryPill(label = "IA", value = "$aiCount", accentColor = ElectricViolet)
-            if (videoCount > 0) ProTelemetryPill(label = "VÍDEO", value = "$videoCount", accentColor = CinemaRecRed)
-            ProTelemetryPill(label = "ORDEN", value = filterState.sortOrder.label.uppercase(), accentColor = SapphireBlue)
-        }
+        Spacer(modifier = Modifier.height(6.dp))
 
         OutlinedTextField(
             value = filterState.searchQuery,
             onValueChange = viewModel::setSearchQuery,
-            placeholder = { Text("Buscar por nombre, modo de disparo o álbum...") },
+            placeholder = { Text("Buscar fotos, vídeos o álbumes") },
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
             trailingIcon = {
                 if (filterState.searchQuery.isNotEmpty()) {
@@ -234,6 +223,7 @@ fun GalleryScreen(
                 }
             },
             singleLine = true,
+            shape = RoundedCornerShape(14.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 2.dp)
@@ -292,7 +282,11 @@ fun GalleryScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                ProTelemetryPill(label = "PAPELERA", value = "${media.size} ARCHIVOS", dotColor = CrimsonAlert, accentColor = CrimsonAlert)
+                Text(
+                    text = "${media.size} en la papelera",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = CrimsonAlert
+                )
                 ProStudioButton(
                     text = "Vaciar papelera",
                     icon = Icons.Default.Delete,
@@ -307,17 +301,16 @@ fun GalleryScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(ElectricViolet.copy(alpha = 0.22f))
-                    .border(0.75.dp, ElectricViolet.copy(alpha = 0.5f))
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                    .border(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                ProTelemetryPill(
-                    label = "SELECCIÓN",
-                    value = "${filterState.selectedIds.size}",
-                    dotColor = SapphireBlue,
-                    accentColor = Color.White
+                Text(
+                    text = "${filterState.selectedIds.size} seleccionadas",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { viewModel.selectAll(media.map { it.id }) }) {
@@ -344,7 +337,7 @@ fun GalleryScreen(
                             }
                         }
                     }
-                    IconButton(onClick = { viewModel.moveSelectedToTrash() }) {
+                    IconButton(onClick = { showBatchTrashConfirm = true }) {
                         Icon(Icons.Default.Delete, contentDescription = "Mover a papelera", tint = CrimsonAlert)
                     }
                     TextButton(onClick = { viewModel.clearSelection() }) { Text("Cancelar") }
@@ -382,10 +375,10 @@ fun GalleryScreen(
             }
         } else {
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 112.dp),
+                columns = GridCells.Adaptive(minSize = 108.dp),
                 contentPadding = PaddingValues(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 modifier = Modifier.weight(1f)
             ) {
                 items(media, key = { it.id }) { item ->
@@ -395,8 +388,8 @@ fun GalleryScreen(
                             .aspectRatio(1f)
                             .clip(RoundedCornerShape(10.dp))
                             .border(
-                                width = if (isSelected) 2.2.dp else 0.75.dp,
-                                color = if (isSelected) SapphireBlue else Color.White.copy(alpha = 0.14f),
+                                width = if (isSelected) 2.2.dp else 0.4.dp,
+                                color = if (isSelected) SapphireBlue else Color.White.copy(alpha = 0.08f),
                                 shape = RoundedCornerShape(10.dp)
                             )
                             .combinedClickable(
@@ -519,15 +512,6 @@ fun GalleryScreen(
                                 )
                             }
                         }
-                        Text(
-                            text = item.captureMode,
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                            color = Color.White.copy(alpha = 0.85f),
-                            fontSize = 8.sp,
-                            modifier = Modifier
-                                .align(Alignment.BottomStart)
-                                .padding(5.dp)
-                        )
                         if (item.isFavorite) {
                             Icon(
                                 Icons.Default.Favorite,
@@ -554,20 +538,16 @@ fun GalleryScreen(
         }
     }
 
-    // Pro EXIF & Telemetry Detail Inspector Dialog
+    // Clean Photo / EXIF Detail Inspector Dialog
     filterState.inspectedItem?.let { item ->
         val exif = filterState.inspectedExif
         val dateStr = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date(item.createdAtMillis))
         AlertDialog(
             onDismissRequest = { viewModel.inspectItem(null) },
             title = {
-                Column {
-                    Text(
-                        "INSPECTOR EXIF / CAPTURA",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily, letterSpacing = 0.9.sp),
-                        color = SapphireBlue
-                    )
-                    Text(item.displayName, maxLines = 1, style = MaterialTheme.typography.titleMedium)
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(item.displayName, maxLines = 1, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
+                    Text("$dateStr · ${item.albumName}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             },
             text = {
@@ -659,26 +639,19 @@ fun GalleryScreen(
                             )
                         }
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        ProTelemetryPill(label = "MODO", value = item.captureMode, accentColor = AmberPro)
-                        ProTelemetryPill(label = "RES", value = "${item.width}×${item.height}", accentColor = Color.White)
-                        ProTelemetryPill(label = "PESO", value = "${(item.sizeBytes / 1024).coerceAtLeast(1)} KB", accentColor = SapphireBlue)
-                    }
+                    Text(
+                        text = "${item.width}×${item.height} · ${(item.sizeBytes / 1024).coerceAtLeast(1)} KB · ${item.captureMode}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     if (exif != null && (exif.iso != null || exif.shutterSpeed != null || exif.aperture != null || exif.focalLength != null)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            exif.iso?.let { ProTelemetryPill(label = "ISO", value = it, accentColor = EmeraldFocus) }
-                            exif.shutterSpeed?.let { ProTelemetryPill(label = "S", value = it, accentColor = EmeraldFocus) }
-                            exif.aperture?.let { ProTelemetryPill(label = "F", value = it, accentColor = EmeraldFocus) }
-                            exif.focalLength?.let { ProTelemetryPill(label = "MM", value = it, accentColor = EmeraldFocus) }
-                        }
+                        val exifParts = listOfNotNull(exif.focalLength, exif.aperture, exif.shutterSpeed, exif.iso)
+                        Text(
+                            text = exifParts.joinToString(" · "),
+                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     }
-                    Text("Fecha: $dateStr • Álbum: ${item.albumName}", style = MaterialTheme.typography.bodySmall)
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         IconButton(onClick = { viewModel.toggleFavorite(item) }) {
                             Icon(
@@ -800,6 +773,26 @@ fun GalleryScreen(
                 }) { Text("Crear") }
             },
             dismissButton = { TextButton(onClick = { showCreateAlbumDialog = false }) { Text("Cancelar") } }
+        )
+    }
+
+    if (showBatchTrashConfirm) {
+        AlertDialog(
+            onDismissRequest = { showBatchTrashConfirm = false },
+            title = { Text("Mover a la papelera") },
+            text = { Text("¿Mover los ${filterState.selectedIds.size} elementos seleccionados a la papelera?") },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonAlert),
+                    onClick = {
+                        viewModel.moveSelectedToTrash()
+                        showBatchTrashConfirm = false
+                    }
+                ) { Text("Mover") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBatchTrashConfirm = false }) { Text("Cancelar") }
+            }
         )
     }
 

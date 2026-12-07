@@ -790,4 +790,104 @@ class LuminaEngineRobolectricTest {
         frameDark.recycle()
         frameBright.recycle()
     }
+
+    @Test
+    fun luminaAiRepository_classifiesAllHttpTimeoutAndOfflineFailuresAccurately() = runBlocking {
+        val f403 = com.example.ai_studio.LuminaAiRepository.classifyAiFailure(
+            IllegalStateException("HTTP 403 Firebase App Check token is invalid")
+        )
+        assertThat(f403.isAppCheckError).isTrue()
+        assertThat(f403.httpCode).isEqualTo(403)
+        assertThat(f403.isRetryable).isFalse()
+
+        val f401 = com.example.ai_studio.LuminaAiRepository.classifyAiFailure(
+            IllegalStateException("HTTP 401 Unauthorized project config")
+        )
+        assertThat(f401.isAppCheckError).isFalse()
+        assertThat(f401.httpCode).isEqualTo(401)
+        assertThat(f401.isRetryable).isFalse()
+
+        val f400 = com.example.ai_studio.LuminaAiRepository.classifyAiFailure(
+            IllegalArgumentException("HTTP 400 Invalid request payload")
+        )
+        assertThat(f400.httpCode).isEqualTo(400)
+        assertThat(f400.isRetryable).isFalse()
+
+        val f429 = com.example.ai_studio.LuminaAiRepository.classifyAiFailure(
+            IllegalStateException("HTTP 429 Quota exceeded")
+        )
+        assertThat(f429.httpCode).isEqualTo(429)
+        assertThat(f429.isRetryable).isTrue()
+
+        val f503 = com.example.ai_studio.LuminaAiRepository.classifyAiFailure(
+            IllegalStateException("HTTP 503 Service unavailable")
+        )
+        assertThat(f503.httpCode).isEqualTo(503)
+        assertThat(f503.isRetryable).isTrue()
+
+        val timeoutErr = runCatching {
+            kotlinx.coroutines.withTimeout(1L) { kotlinx.coroutines.delay(50L) }
+        }.exceptionOrNull()!!
+        val fTimeout = com.example.ai_studio.LuminaAiRepository.classifyAiFailure(timeoutErr)
+        assertThat(fTimeout.requiresInternet).isTrue()
+        assertThat(fTimeout.isRetryable).isTrue()
+
+        val fOffline = com.example.ai_studio.LuminaAiRepository.classifyAiFailure(
+            java.net.UnknownHostException("generativelanguage.googleapis.com")
+        )
+        assertThat(fOffline.requiresInternet).isTrue()
+        assertThat(fOffline.isRetryable).isTrue()
+    }
+
+    @Test
+    fun appCheckDiagnostics_andViewModelStatesExposeSafeDefaults() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = Room.inMemoryDatabaseBuilder(app, LuminaDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val mediaRepo = MediaRepository(app, db)
+        val prefsRepo = com.example.data.local.preferences.LuminaPreferencesRepository(app)
+
+        assertThat(com.example.core.AppCheckDiagnostics.DEBUG_REGISTRATION_GUIDE).contains("Manage debug tokens")
+        assertThat(com.example.core.AppCheckDiagnostics.reportFlow.value).isNotNull()
+
+        val verif = com.example.core.AppCheckVerificationResult(
+            localTokenIssued = true,
+            localMessage = "OK",
+            providerStatus = com.example.core.AppCheckProviderStatus.DEBUG_LOCAL_SECRET,
+            serverVerified = null,
+            serverMessage = "Sin red"
+        )
+        assertThat(verif.localTokenIssued).isTrue()
+        assertThat(verif.serverVerified).isNull()
+
+        val aiVm = com.example.ai_studio.AiStudioViewModel(app, mediaRepo)
+        assertThat(aiVm.isOperationBusy()).isFalse()
+        aiVm.cancelActiveOperation()
+        assertThat(aiVm.uiState.value.operationState).isEqualTo(com.example.domain.model.AiOperationState.Idle)
+        assertThat(aiVm.uiState.value.showRemoteConsentDialog).isFalse()
+
+        val errState = com.example.domain.model.AiOperationState.Error(
+            message = "Error 403",
+            appCheckFailed = true,
+            localFallbackAvailable = true,
+            isRetryable = false
+        )
+        assertThat(errState.isRetryable).isFalse()
+
+        val camVm = com.example.camera.CameraViewModel(app, prefsRepo, mediaRepo)
+        assertThat(camVm.uiState.value.previewState).isEqualTo(com.example.camera.CameraPreviewState.LOADING)
+        camVm.selectMode(com.example.domain.model.CaptureMode.PRO)
+        assertThat(camVm.uiState.value.showProDrawer).isTrue()
+        camVm.toggleProDrawer()
+        assertThat(camVm.uiState.value.showProDrawer).isFalse()
+        camVm.retryBindCamera()
+        camVm.onViewfinderDisposed()
+
+        val settingsVm = com.example.gallery.GalleryAndSettingsViewModel(app, mediaRepo, prefsRepo)
+        assertThat(settingsVm.diagnosticCheckState.value.isRunning).isFalse()
+        assertThat(settingsVm.appCheckReport.value).isNotNull()
+
+        db.close()
+    }
 }

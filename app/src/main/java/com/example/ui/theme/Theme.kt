@@ -97,8 +97,8 @@ fun Modifier.luminaGlassSurface(
     val useTranslucency = glass.enabled && glass.performanceProfile != PerformanceProfile.LOW
     val baseModifier = this.clip(shape)
     if (useTranslucency) {
-        val topAlpha = if (strong) 0.92f else if (glass.isDark) 0.78f else 0.92f
-        val bottomAlpha = if (strong) 0.86f else if (glass.isDark) 0.68f else 0.82f
+        val topAlpha = if (strong) 0.90f else if (glass.isDark) 0.74f else 0.92f
+        val bottomAlpha = if (strong) 0.84f else if (glass.isDark) 0.64f else 0.84f
         baseModifier
             .background(
                 brush = Brush.verticalGradient(
@@ -109,11 +109,11 @@ fun Modifier.luminaGlassSurface(
                 ),
                 shape = shape
             )
-            .border(0.85.dp, glass.hairlineBorder, shape)
+            .border(0.55.dp, glass.hairlineBorder.copy(alpha = 0.72f), shape)
     } else {
         baseModifier
             .background(glass.surfaceSolid, shape)
-            .border(0.75.dp, glass.hairlineBorder.copy(alpha = 0.65f), shape)
+            .border(0.55.dp, glass.hairlineBorder.copy(alpha = 0.55f), shape)
     }
 }
 
